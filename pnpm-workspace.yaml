@@ -1,7 +1,6 @@
 packages:
   - "packages/*"
   - "docs-site"
-  - "video"
 allowBuilds:
   '@prisma/engines': true
   '@scarf/scarf': false

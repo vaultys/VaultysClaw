@@ -1,9 +1,9 @@
 # Certificate Web of Trust — Design
 
 **Status:** Draft — core security architecture, supersedes the aspirational claims in
-[`docs/SECURITY.md`](SECURITY.md) ("verified by the next Agent Controller before executing an
+[`docs/archive/SECURITY.md`](archive/SECURITY.md) ("verified by the next Agent Controller before executing an
 action") with a concrete protocol. Complements
-[`ZERO_TRUST_COMPLIANCE.md`](../ZERO_TRUST_COMPLIANCE.md) — this doc is the design for closing
+[`ZERO_TRUST_COMPLIANCE.md`](archive/ZERO_TRUST_COMPLIANCE.md) — this doc is the design for closing
 the Foundation → Enterprise gaps that document identifies under "Identity & Authentication" and
 "Access Control."
 
@@ -484,7 +484,7 @@ org defaults, a workspace's Settings tab for its overrides. The workspace's Over
 
 - Browser: `next-auth` session cookie (`getServerSession`,
   [`auth-utils.ts:45`](../packages/control-plane/lib/auth-utils.ts)) — but login itself is already
-  passwordless VaultysId QR (per `docs/SECURITY.md`), so the DID exists; the cookie just isn't
+  passwordless VaultysId QR (per `docs/archive/SECURITY.md`), so the DID exists; the cookie just isn't
   bound to it per-request.
 - Programmatic: `ApiKey` ([schema.prisma:767](../packages/control-plane/prisma/schema.prisma)) — a
   static hashed bearer token with `allowedRoutes`/`workspaceId` scoping. Valid until expiry/

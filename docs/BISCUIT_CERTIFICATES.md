@@ -7,7 +7,7 @@ deprecated before its go/no-go.
 
 Supersedes the grant *formats* of [`CERTIFICATE_WEB_OF_TRUST.md`](CERTIFICATE_WEB_OF_TRUST.md)
 §3.2–§3.3, and designs the delegation certificate ("cert B") that the schema reserves and that
-[`Délégation agentique dans VaultysClaw.md`](../Délégation%20agentique%20dans%20VaultysClaw.md)
+[`DELEGATION_AGENTIQUE.md`](DELEGATION_AGENTIQUE.md)
 analyses. The rest of the trust doc — the ledger, status protocol, stapling, trust policy — stands.
 
 ## 1. Summary

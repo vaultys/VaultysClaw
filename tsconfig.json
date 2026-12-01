@@ -23,6 +23,6 @@
       "@vaultysclaw/policy/*": ["packages/policy/src/*"]
     }
   },
-  "include": ["__tests__/**/*.ts", "packages/**/*.ts"],
+  "include": ["packages/**/*.ts"],
   "exclude": ["dist", "node_modules", ".next"]
 }

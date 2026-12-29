@@ -6,6 +6,11 @@ grant format of [`BISCUIT_CERTIFICATES.md`](BISCUIT_CERTIFICATES.md) and of
 [`CERTIFICATE_WEB_OF_TRUST.md`](CERTIFICATE_WEB_OF_TRUST.md) §3.2–3.3; the rest of those documents
 (ledger, status, kill switches) stands.
 
+**Amended by [`WAG_TOKENS.md`](WAG_TOKENS.md)**, which is the reference wherever it differs from §4:
+tokens are signed with ES256 rather than EdDSA; the VaultysID is named by `cnf.vid`, and a token
+carries `vid` or `jkt`, never both; `jkt` is a temporary key the VaultysID certifies, not the
+runtime's own Ed25519 key; and agents identify themselves with a Workload Authorization Grant.
+
 ## 1. The problem, as a company has it
 
 Almost every company running coding agents today looks the same, whatever its size: each employee

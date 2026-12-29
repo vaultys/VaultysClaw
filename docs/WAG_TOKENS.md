@@ -1,0 +1,398 @@
+# WAG Tokens with a VaultysID Proof — Design
+
+**Status:** design, not implemented. Pinned to
+[`draft-carleton-workload-authz-grant-02`](https://www.ietf.org/archive/id/draft-carleton-workload-authz-grant-02.txt)
+(2 November 2026), an individual Internet-Draft that may change or be withdrawn.
+
+**Supersedes** [`BISCUIT_CERTIFICATES.md`](BISCUIT_CERTIFICATES.md) and amends
+[`ARCHITECTURE_V2.md`](ARCHITECTURE_V2.md) §4. The ledger, status protocol, trust policy and kill
+switches of [`CERTIFICATE_WEB_OF_TRUST.md`](CERTIFICATE_WEB_OF_TRUST.md) stand.
+
+## 1. Summary
+
+The **Workload Authorization Grant** (WAG) is a short JWT, signed by an agent platform, that names
+one agent. The agent exchanges it at a service's OAuth token endpoint for an access token.
+
+VaultysClaw takes both sides of that exchange and adds the piece the draft leaves open:
+
+- **Issuer** (the draft's Workload Identity Provider): signs WAGs naming our Actors.
+- **Authorization server**: accepts WAGs from our issuer and from other platforms, and returns
+  access tokens whose rights come from the ledger.
+- **VaultysID proof**: the agent proves it holds the key the WAG names. Without this, a WAG is a
+  bearer token. The draft lists proof of possession as an open issue (§9).
+
+A WAG says *who*. The ledger says *what is allowed*. The VaultysID proof says *it is really them*.
+
+## 2. Scope
+
+| Changes | Stays |
+|---|---|
+| Format an Actor presents to a peer, an API or a third party | The `CapabilityCertificate` ledger and its four-value `CertificateStatus` |
+| How a peer verifies it offline: a JWT against a pinned key set | `resolvePermission` and `conformance/permission-vectors.json` |
+| How external agents enter the system | The Challenger `auth` handshake and the Pending queue for direct connections |
+| | Kill switches, trust policy, the custom capability registry |
+| | Signed rule sets and `kindConfig` |
+
+**Terminology.** "SRP" here is VaultysID's *Signing Remote Protocol*, the mutual `Challenger`
+exchange. It is not the password protocol of RFC 2945.
+
+**Humans never get a WAG.** The draft covers workloads acting on their own behalf. A human (the
+bank's treasurer, the drone pilot) receives an access token directly from their authenticated
+VaultysID session (§6.3).
+
+## 3. Flow
+
+```
+ Actor                    Control plane: issuer              Control plane: AS          Peer / API
+   |--- wag_request ------------>|                                  |                       |
+   |<-- WAG (cnf.vid) -----------|                                  |                       |
+   |--- SRP init ------------------------------------------------->|                       |
+   |<-- SRP response (AS proves its own VaultysID) ----------------|                       |
+   |--- /token: WAG + SRP completion + signed proof -------------->|  ledger, kill switch   |
+   |<-- access token (short, bound to a key) ----------------------|                       |
+   |--- request + access token + per-request proof --------------------------------------->|
+   |                                                               verified offline         |
+```
+
+At a third-party server that knows nothing of VaultysID, the SRP steps are absent and the exchange
+is a plain WAG.
+
+## 4. The WAG we issue
+
+```jsonc
+// header
+{ "typ": "oauth-wag+jwt", "alg": "ES256", "kid": "…" }
+// claims
+{
+  "iss": "https://claw.example.com",     // the deployment's issuer URL
+  "sub": "did:vaultys:…",                // opaque, never reassigned
+  "aud": "https://auth.service.example", // the target AS's issuer, single value
+  "iat": 1798500000, "exp": 1798500045, "jti": "…",
+  "scope": "tickets:read",               // optional, a request rather than a right
+  "nickname": "Agent Paiements",         // display only
+  "cnf": { "vid": "<base64url SHA-256>" }
+}
+```
+
+- **Lifetime:** at most 45 seconds, like Anthropic's.
+- **Issuance rules:** only to an authenticated, non-human Actor with at least one active
+  certificate and no kill switch over it, and only for an audience an admin has registered.
+- **Algorithm:** ES256, because that is what Anthropic signs with and Go's standard library
+  verifies it. The key is a dedicated issuer key, **not** the control plane's VaultysID:
+  `signChallenge` signs `sha256("VAULTYS_SIGN" ‖ data)`, which no JOSE library can verify.
+
+### 4.1 The `vid` confirmation method
+
+RFC 7800 lets a specification define new members of `cnf`, and requires a recipient to ignore
+members it does not understand. We define one:
+
+> **`vid`**: the base64url encoding, without padding, of the SHA-256 digest of the holder's
+> complete public VaultysID in its version 1 serialisation (`vid.toVersion(1).id`).
+
+- It hashes the full public identity because a `did:vaultys:` contains a *truncated* SHA-224.
+- The version is fixed because the version byte is part of the bytes: hashing a version 0 id gives
+  a different value for the same person.
+- `cnf` must represent a single key, so a token carries `vid` **or** `jkt`, never both.
+
+Appendix A holds the text for a companion Internet-Draft.
+
+## 5. Proving the VaultysID
+
+### 5.1 SRP at the token endpoint
+
+1. The agent creates a challenge with `service: "wag"` and posts it to
+   `vaultysid_challenge_endpoint`. The AS answers with a session id and its half of the exchange.
+   The agent checks the AS's VaultysID against its pinned anchor, so authentication is mutual.
+2. The agent posts the token request with three extra parameters:
+
+| Parameter | Content |
+|---|---|
+| `vaultysid_session` | the session id |
+| `vaultysid_challenge` | the completed Challenger certificate |
+| `vaultysid_proof` | the signed statement below |
+
+```ts
+// signCert(agentVid, body): the existing packcert envelope, readable from Go today
+interface VaultysIdProofBody {
+  type: "vaultysid_proof";
+  v: 1;
+  assertionHash: Uint8Array; // SHA-256 of the WAG, as sent
+  challengeHash: Uint8Array; // SHA-256 of the completed challenge
+  aud: string;               // the AS's issuer
+  jkt?: string;              // the temporary DPoP key to bind the access token to
+  iat: number;
+}
+```
+
+A session is single-use and expires after 30 seconds. The distinct service name stops an `auth` or
+`certificate` exchange from being replayed here.
+
+**Why a separate statement.** Challenger metadata would be the natural place for these hashes, but
+`lib/protocol.ts` records that the Go implementation rejects a challenge whose signed metadata is
+not empty. `signCert` already works in both languages.
+
+### 5.2 On the control-plane WebSocket
+
+The connection is already an SRP session. The Actor sends `access_token_request` with only the
+WAG and the signed statement, whose `challengeHash` covers the `auth` exchange of that connection.
+
+### 5.3 Binding the access token
+
+| Use | `cnf` | Proof on each request |
+|---|---|---|
+| HTTP | `jkt`: a temporary key the VaultysID vouched for in `vaultysid_proof` | standard DPoP (RFC 9449), which any library can check |
+| Peer messages (drones, bank) | `vid` | the message itself, signed by the VaultysID |
+| Third party without either | none | none; plain bearer |
+
+DPoP needs a key that signs raw JWS. A VaultysID cannot, for the reason given in §4, so it certifies
+a temporary one instead.
+
+### 5.4 Assurance
+
+| Level | Meaning |
+|---|---|
+| `vouched` | A trusted issuer named this agent |
+| `verified` | The agent also proved its VaultysID through §5.1 or §5.2 |
+
+A WAG that carries `cnf.vid` but arrives **without** a valid proof is refused by our AS, not
+downgraded: otherwise a thief would simply omit the proof. A WAG with no `cnf.vid` can only ever be
+`vouched`.
+
+A registry entry can be marked **requires verified**. Such a capability is filtered out for a
+`vouched` agent at issuance, whatever its certificate says.
+
+Claude Managed Agents are `vouched`. The platform calls the token endpoint itself, and its grant
+has [no field for a customer key](https://platform.claude.com/docs/en/managed-agents/accept-workload-authorization-grants).
+
+## 6. The access token
+
+A JWT access token (RFC 9068), header `typ: "at+jwt"`, ES256.
+
+```jsonc
+{
+  "iss": "https://claw.example.com",
+  "sub": "did:vaultys:…",
+  "client_id": "did:vaultys:…",          // RFC 9068 requires it; equal to sub, no other meaning
+  "aud": "https://api.example.com/payments",
+  "iat": 1798500001, "exp": 1798500301, "jti": "…",
+  "scope": "paiement:preparer",
+  "authorization_details": [
+    { "type": "vaultysclaw_grant", "cert_id": "…",
+      "capabilities": ["paiement:preparer"], "resource_limits": null,
+      "scope": null, "expires_at": null }
+  ],
+  "cnf": { "vid": "…" },
+  "vaultys": { "assurance": "verified", "workspace": "banque-paiements" }
+}
+```
+
+### 6.1 From the ledger to the token
+
+For each of the Actor's certificates:
+
+1. `resolveCertStatus` (`lib/kill-switch.ts`) gives the effective status and capabilities. It is
+   the same function `cert_status_response` uses, so revocation, suspension and deleted
+   capabilities need no second implementation.
+2. Capabilities that require `verified` are removed if the assurance is lower.
+3. Whatever remains becomes one `vaultysclaw_grant` entry. The adapter turns entries back into
+   `CapabilityCertificateLite` for `resolvePermission`.
+
+Three rules that are easy to get wrong:
+
+- **`scope` lists only capabilities held without a `CertScope`.** A standard server reads `scope`
+  and nothing else. Listing a capability limited to one folder there would widen it to everything.
+- **`exp` never exceeds** the earliest `expiresAt` among the certificates used.
+- **`admin_console_access` never appears in a token.** The console reads the ledger.
+
+If nothing remains, the request fails; an empty token is never issued.
+
+### 6.2 Lifetime and revocation
+
+Revocation is bounded by token lifetime: the AS refuses to renew and the last token expires. There
+is no refresh token, as the draft requires.
+
+| `stapleTtlSeconds` (existing setting) | Access token lifetime |
+|---|---|
+| positive | that value, capped at 300 s |
+| negative (unbounded) | 300 s |
+| `0` (always check live) | issued only for audiences registered as using introspection |
+
+The demonstrators keep 6 seconds.
+
+### 6.3 Humans
+
+A human's authenticated session requests an access token directly: same format, `assurance:
+"verified"`, no WAG. Humans remain exempt from kill switches.
+
+## 7. Accepting other platforms
+
+### 7.1 Trusted issuers
+
+An admin registers an issuer once. Checks on each WAG, in order:
+
+1. `typ` is `oauth-wag+jwt`.
+2. `iss` equals a registered issuer exactly, together with its distinguishing claim if it has one.
+   At most one registration can match; the database enforces it.
+3. The signature verifies under a key of **that registration**. `alg` must match the key; `none`
+   and HMAC are refused. Keys or key URLs inside the token are never used.
+4. `aud` is our issuer, as a string or a one-element array. Anthropic sends an array.
+5. `exp`, `iat` and, when present, `nbf`, within a few seconds of skew.
+6. `(registration, jti)` has not been seen. The draft leaves this optional; we require it, and
+   store it in Postgres because Redis is optional here.
+7. `resource` is a registered service. `scope`, if present, can only narrow.
+
+Key fetching is HTTPS only, refuses private addresses, follows no cross-host redirect, and uses a
+metadata document only if its `issuer` is identical to the registered one.
+
+### 7.2 First contact
+
+The draft forbids requiring per-agent registration. So an unknown agent from a trusted issuer is
+admitted at once, with that issuer's **default profile**:
+
+- an Actor is created with kind `external` and a synthetic identifier,
+  `urn:wag:<base64url SHA-256(iss ‖ "\n" ‖ sub)>`;
+- a normal ledger certificate is issued from the profile, so this agent can be inspected, narrowed
+  or revoked like any other;
+- each registration has a cap on new agents. Beyond it, the request fails and an event is raised.
+
+A revoked agent stays revoked: its Actor exists, so the profile is not applied again. An empty
+profile is valid, and means "admit nobody until an admin grants something".
+
+`nickname` is stored for display, truncated to 64 characters, marked as platform-provided, and never
+used in a decision.
+
+### 7.3 Connecting existing token systems
+
+| You have | You use |
+|---|---|
+| A service whose AS accepts WAG | the SDK's token source: WAG out, access token back, renewed before expiry |
+| An API or MCP server to protect | Node or Go middleware, pointed at our issuer URL |
+| A gateway that validates JWTs | our JWKS; the tokens are standard RFC 9068 |
+| A gateway that calls back | introspection (RFC 7662), which also covers `stapleTtlSeconds: 0` |
+| Kubernetes, GitHub Actions or another OIDC issuer | token exchange (RFC 8693): their token in, a WAG out |
+
+Token exchange is off until an admin maps an OIDC issuer and subject to one Actor. The result is
+`vouched`.
+
+## 8. HTTP surface
+
+| Path | Purpose |
+|---|---|
+| `/.well-known/oauth-authorization-server` | AS metadata (RFC 8414), including `authorization_grant_profiles_supported` |
+| `/.well-known/openid-configuration` | issuer metadata, the form Anthropic reads |
+| `/.well-known/jwks.json` | public keys |
+| `POST /oauth/token` | JWT bearer grant, token exchange |
+| `POST /oauth/vaultysid/challenge` | §5.1 step 1 |
+| `POST /oauth/introspect` | authenticated services only |
+
+Metadata adds `vaultysid_challenge_endpoint` and `vaultysid_did`.
+
+Errors use the standard OAuth codes. `error_description` says who must act, the service's admin or
+the platform, without revealing which issuers are trusted.
+
+**HTTPS.** The draft requires an `https` issuer. Local stacks run on `http://localhost`, so the
+library accepts that only for a loopback host and only with an explicit option, never by default.
+
+**Keys** are stored encrypted (`lib/vault.ts`). A new key is published before it is used, and the
+old one stays published until its last token has expired.
+
+## 9. Code layout
+
+| Where | What |
+|---|---|
+| `packages/wag` (new, pure) | WAG and access-token sign and verify, `cnf.vid`, proof statement, DPoP, ledger adapter. Depends on `jose`, `@vaultys/id`, `policy`, `trust` |
+| `sdk-go/wag` (new) | verify access tokens and proofs, sign proofs. Standard library crypto |
+| `packages/controlplane/lib/oauth/` | issuer, AS, key rotation, key fetching, admission |
+| `packages/sdk` | `getAccessToken(resource)`, middleware |
+
+Everything tied to the draft stays inside `packages/wag`, so a new revision touches one package.
+
+New tables: `TrustedIssuer`, `ExternalIdentity` (unique on issuer and subject), `UsedAssertion`
+(unique on issuer and `jti`, purged after expiry), `TokenAudience`, `SigningKey`, `IssuedToken`
+(metadata only, never the token).
+
+New events, each following the six steps in the root `CLAUDE.md`: `issuer.trusted`,
+`issuer.removed`, `external_agent.admitted`, `external_agent.cap_reached`, `token.refused`.
+Successful issuance is recorded in `IssuedToken` only: at a 6-second lifetime, one event per token
+would flood the audit log.
+
+## 10. Conformance
+
+`conformance/wag-fixture.json`, generated by TypeScript and verified by Go, with one Go-signed
+proof verified by TypeScript. Negative cases:
+
+- wrong `typ`, `aud`, issuer or key; `alg: none`; expired; reused `jti`;
+- WAG with `cnf.vid` and no proof, or a proof by another VaultysID;
+- proof for another WAG, another challenge or another audience;
+- version 0 id hashed instead of version 1;
+- a scoped capability appearing in `scope`;
+- an Ed25519 and a hybrid post-quantum holder.
+
+An equivalence suite runs `permission-vectors.json` through *ledger → token → adapter →
+`resolvePermission`* and expects the same decisions.
+
+## 11. Threats
+
+| Attack | Outcome |
+|---|---|
+| Stolen WAG with `cnf.vid`, used at our AS | Refused: no VaultysID key |
+| Stolen WAG used at a third party unaware of `vid` | **Works** until it expires (45 s) or its `jti` is spent there |
+| Stolen access token | Useless without the bound key; usable only if issued as plain bearer |
+| Stolen VaultysID key | Works within that Actor's rights until revoked, plus one token lifetime |
+| Forged token | Refused: not signed by the pinned key |
+| Issuer key leaked | Attacker can mint **access tokens** for anyone. Rotate and re-pin. Same severity as losing the control plane's VaultysID today |
+| Compromised external platform | Can name any agent it likes, within its default profile and cap |
+| Flood of new agents | Stopped by the cap |
+
+## 12. Migration
+
+1. Tokens are added next to today's formats. Nothing is removed.
+2. Demonstrators switch: `ecw/mesh.ts` replaces the staple with an access token. The checks map as
+   follows.
+
+| Today | With tokens |
+|---|---|
+| `proof-signature` | token signature |
+| `proof-subject` | `cnf.vid` matches the message's signer |
+| `proof-age` | `exp` |
+| `status` | gone: a revoked Actor gets no new token |
+| `capability` | `resolvePermission` over the token's grants |
+
+3. The sensor and `vaultysclaw-hooks` read both formats, then `grantToken` carries the new one.
+4. `packcert` grants stop being issued, then being read. Rule sets and `kindConfig` keep the
+   envelope: they are configuration.
+
+## 13. Decisions
+
+| Decision | Why |
+|---|---|
+| New external agents are admitted automatically | The draft requires it; profile, cap and ledger row bound it |
+| `cnf.vid` without a proof is refused, never downgraded | Otherwise the proof is optional for an attacker |
+| No holder-side delegation | Accepted in `ARCHITECTURE_V2.md` §4.4; Biscuit is dropped with it |
+| Signed with ES256 | Interoperability. The token is not post-quantum; a hybrid VaultysID protects the proof only |
+
+## 14. Open questions
+
+- **Linkability.** A DID as `sub` lets two services recognise the same agent. Should third-party
+  audiences get a different identifier each? `cnf.vid` would have to be dropped there too.
+- **`@vaultys/id` 3.0.4** is published while the repository is on 3.0.0-beta9.3. Worth moving before
+  the `vid` hash is fixed in fixtures.
+- **Draft changes.** If the working group adopts another proof of possession, `vid` should become a
+  second option next to it.
+
+## Appendix A. Text for a companion draft
+
+> **JWT Confirmation Method registration**
+>
+> - Confirmation Method Value: `vid`
+> - Confirmation Method Description: VaultysID SHA-256 Thumbprint
+> - Change Controller: Vaultys
+> - Specification Document: Section 4.1 of this document
+>
+> **OAuth Parameters registration** (token request): `vaultysid_session`, `vaultysid_challenge`,
+> `vaultysid_proof`.
+>
+> **OAuth Authorization Server Metadata registration**: `vaultysid_challenge_endpoint`,
+> `vaultysid_did`.
+
+Nothing has been submitted to the IETF or IANA. Until it is, these names are private ones.

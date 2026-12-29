@@ -1,6 +1,10 @@
 # Biscuit Capability Certificates, Bound to VaultysId — Design
 
-**Status:** Draft, not implemented. **Decision:** every capability grant becomes a
+> **Superseded** by [`WAG_TOKENS.md`](WAG_TOKENS.md) before any of it was built. Grants become
+> standard OAuth tokens with a VaultysID proof, and holder-side delegation is given up. Kept as
+> design history.
+
+**Status:** Superseded, never implemented. **Original decision:** every capability grant becomes a
 [Biscuit](https://www.biscuitsec.org/) token wrapped in VaultysId signatures, and the existing
 `packcert` and `challenger` grant formats are deprecated. Gated on the Phase 0 spike (§16): nothing is
 deprecated before its go/no-go.

@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Banque Horizon · Flux</title>
+    <style>
+      /* Same night palette as the ECW demonstrator. Gold is the bank (and the selection); green and
+         red only ever mean "accepted" and "refused" by whoever verified; orange only a stolen key. */
+      :root {
+        --bg: #071217;
+        --panel: #0e1c23;
+        --raised: #152932;
+        --line: rgba(238, 242, 243, 0.08);
+        --line-2: rgba(238, 242, 243, 0.14);
+        --text: #eef2f3;
+        --text-2: #bac8cd;
+        --muted: #8ca0a7;
+        --accent: #e3b341;
+        --ok: #4cc38a;
+        --deny: #e5484d;
+        --warn: #f0883e;
+        --info: #58a6ff;
+        --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-family: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+        color: var(--text);
+        background: var(--bg);
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--bg); font-size: 14px; line-height: 1.5; }
+      a { color: var(--accent); text-decoration: none; }
+      a:hover { text-decoration: underline; text-underline-offset: 3px; }
+      header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; min-height: 56px; padding: 8px 24px; border-bottom: 1px solid var(--line); }
+      .brand { display: flex; align-items: baseline; gap: 12px; }
+      .brand b { font-size: 16px; letter-spacing: 0.02em; }
+      .brand span { color: var(--muted); font-size: 13px; }
+      nav { display: flex; gap: 16px; font-size: 13px; }
+      .kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 1px; background: var(--line); border-bottom: 1px solid var(--line); }
+      .kpi { background: var(--bg); padding: 12px 24px; }
+      .kpi .v { font: 600 26px/1.2 var(--mono); font-variant-numeric: tabular-nums; }
+      .kpi .l { color: var(--muted); font-size: 12px; }
+      .kpi.ok .v { color: var(--ok); }
+      .kpi.deny .v { color: var(--deny); }
+      main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 0; min-height: calc(100vh - 140px); }
+      .stage { position: relative; padding: 16px; border-right: 1px solid var(--line); }
+      svg { width: 100%; height: auto; display: block; }
+      aside { display: flex; flex-direction: column; min-height: 0; }
+      aside section { padding: 16px 20px; border-bottom: 1px solid var(--line); }
+      aside h2 { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+      .feed { flex: 1; overflow: auto; padding: 8px 20px 16px; font-size: 12.5px; max-height: 52vh; }
+      .ev { display: grid; grid-template-columns: 56px 1fr; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+      .ev time { color: var(--muted); font: 11px/1.8 var(--mono); }
+      .ev b { font-weight: 600; }
+      .ev.ok b { color: var(--ok); }
+      .ev.deny b { color: var(--deny); }
+      .ev.alert b { color: var(--warn); }
+      .pay { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+      .pay .amt { font: 600 13px var(--mono); text-align: right; }
+      .pay .st { grid-column: 1 / -1; color: var(--muted); font-size: 12px; }
+      .pay.execute .st { color: var(--ok); }
+      .pay.sus .st, .pay.sus .amt { color: var(--warn); }
+      .empty { color: var(--muted); font-size: 12.5px; }
+      .legend { display: flex; flex-wrap: wrap; gap: 16px; padding: 4px 8px 0; color: var(--muted); font-size: 12px; }
+      .legend i { display: inline-block; width: 18px; height: 2px; vertical-align: middle; margin-right: 6px; }
+      .banner { position: absolute; top: 24px; left: 50%; transform: translateX(-50%); padding: 8px 16px; border-radius: 6px; background: rgba(229, 72, 77, 0.14); border: 1px solid rgba(229, 72, 77, 0.5); color: #ffb4b6; font-weight: 600; font-size: 13px; display: none; }
+      .wait { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
+      @media (max-width: 1100px) { main { grid-template-columns: 1fr; } .stage { border-right: 0; } .kpis { grid-template-columns: repeat(2, 1fr); } }
+      @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="brand"><b>Banque Horizon</b><span>Agents IA sous certificat · démonstrateur fictif</span></div>
+      <nav><a href="/console" target="_blank" rel="noopener">Console du démonstrateur ↗</a><a id="cp" href="#" target="_blank" rel="noopener">Control plane ↗</a></nav>
+    </header>
+    <div class="kpis">
+      <div class="kpi"><div class="v" id="k-cert">–</div><div class="l">acteurs certifiés</div></div>
+      <div class="kpi ok"><div class="v" id="k-acc">–</div><div class="l">messages acceptés (vérifiés hors ligne)</div></div>
+      <div class="kpi deny"><div class="v" id="k-rej">–</div><div class="l">messages refusés</div></div>
+      <div class="kpi deny"><div class="v" id="k-att">–</div><div class="l">tentatives malveillantes bloquées</div></div>
+      <div class="kpi ok"><div class="v" id="k-exe">–</div><div class="l">virements exécutés</div></div>
+    </div>
+    <main>
+      <div class="stage">
+        <div class="banner" id="banner"></div>
+        <svg id="map" viewBox="0 0 1200 680" role="img" aria-label="Flux entre les agents de la banque">
+          <defs>
+            <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="4" result="b" /><feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge></filter>
+          </defs>
+          <g id="zones"></g>
+          <g id="edges"></g>
+          <g id="nodes"></g>
+          <g id="fx"></g>
+        </svg>
+        <div class="legend">
+          <span><i style="background: var(--ok)"></i>accepté par le destinataire</span>
+          <span><i style="background: var(--deny)"></i>refusé par le destinataire ✕</span>
+          <span><i style="background: repeating-linear-gradient(90deg, var(--deny) 0 4px, transparent 4px 7px)"></i>bloqué par le certificat de l'émetteur (jamais parti)</span>
+        </div>
+        <div class="wait" id="wait">Démarrage des agents…</div>
+      </div>
+      <aside>
+        <section><h2>Virements</h2><div id="payments"><div class="empty">Aucun virement pour l'instant.</div></div></section>
+        <h2 style="margin: 16px 20px 0">Journal</h2>
+        <div class="feed" id="feed"></div>
+      </aside>
+    </main>
+    <script>
+      const NS = "http://www.w3.org/2000/svg";
+      const $ = (id) => document.getElementById(id);
+      const el = (tag, attrs = {}, parent) => {
+        const e = document.createElementNS(NS, tag);
+        for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+        if (parent) parent.appendChild(e);
+        return e;
+      };
+      const ZONE_BOX = {
+        front: { x: 150, y: 150, w: 220, h: 200, label: "Front office" },
+        paiements: { x: 440, y: 120, w: 520, h: 330, label: "Paiements" },
+        risques: { x: 660, y: 490, w: 420, h: 150, label: "Risques" },
+        it: { x: 110, y: 490, w: 450, h: 150, label: "IT · postes de travail" },
+      };
+      const STATUS_COLOR = { "certifié": "var(--ok)", "en attente": "var(--accent)", "révoqué": "var(--deny)", "isolé": "var(--deny)", "suspendu": "var(--deny)", "non géré": "var(--muted)" };
+      let positions = {};
+      let built = false;
+      const seen = new Set();
+      let feedSeen = 0;
+
+      function build(s) {
+        const zones = $("zones");
+        for (const [key, z] of Object.entries(ZONE_BOX)) {
+          const g = el("g", { "data-zone": key }, zones);
+          el("rect", { x: z.x, y: z.y, width: z.w, height: z.h, rx: 14, fill: "rgba(238,242,243,0.025)", stroke: "rgba(238,242,243,0.12)", "stroke-dasharray": key === "front" ? "4 4" : "0" }, g);
+          const t = el("text", { x: z.x + 14, y: z.y + 24, fill: "var(--muted)", "font-size": 13, "font-weight": 600, "letter-spacing": "0.06em" }, g);
+          t.textContent = z.label.toUpperCase();
+          const ks = el("text", { x: z.x + z.w - 14, y: z.y + 24, fill: "var(--deny)", "font-size": 12, "font-weight": 700, "text-anchor": "end", "data-ks": key, opacity: 0 }, g);
+          ks.textContent = "KILL SWITCH ARMÉ";
+        }
+        for (const [key, x] of Object.entries(s.externals)) {
+          positions[key] = x.at;
+          const g = el("g", { transform: `translate(${x.at.x},${x.at.y})` }, $("nodes"));
+          const hostile = key === "attaquant";
+          el("rect", { x: -54, y: -22, width: 108, height: 44, rx: 8, fill: hostile ? "rgba(229,72,77,0.1)" : "var(--panel)", stroke: hostile ? "var(--deny)" : "var(--line-2)", "stroke-dasharray": hostile ? "3 3" : "0" }, g);
+          const t = el("text", { y: 5, "text-anchor": "middle", fill: hostile ? "#ffb4b6" : "var(--text-2)", "font-size": 12.5 }, g);
+          t.textContent = x.label;
+        }
+        for (const mem of s.members) {
+          positions[mem.key] = mem.at;
+          const g = el("g", { transform: `translate(${mem.at.x},${mem.at.y})`, "data-member": mem.key, style: "cursor: pointer" }, $("nodes"));
+          g.addEventListener("click", () => { const u = g.dataset.url; if (u) window.open(u, "_blank", "noopener"); });
+          el("circle", { r: 30, fill: "var(--panel)", stroke: "var(--line-2)", "stroke-width": 2, "data-ring": "" }, g);
+          el("circle", { r: 36, fill: "none", stroke: "var(--warn)", "stroke-width": 2, opacity: 0, "data-hijack": "" }, g);
+          const icon = el("text", { y: 7, "text-anchor": "middle", "font-size": 20 }, g);
+          icon.textContent = { openclaw: "◆", device: "▣", sensor: "◉", harness: "⌘" }[mem.kind] ?? "●";
+          icon.setAttribute("fill", "var(--text-2)");
+          const label = el("text", { y: 52, "text-anchor": "middle", fill: "var(--text)", "font-size": 13, "font-weight": 600 }, g);
+          label.textContent = mem.label;
+          el("text", { y: 68, "text-anchor": "middle", fill: "var(--muted)", "font-size": 11.5, "data-status": "" }, g);
+        }
+        $("cp").href = s.consoleUrl;
+        built = true;
+      }
+
+      function render(s) {
+        if (!built) build(s);
+        $("wait").style.display = s.ready ? "none" : "grid";
+        $("k-cert").textContent = `${s.counters.certified}/${s.counters.total}`;
+        $("k-acc").textContent = s.counters.accepted;
+        $("k-rej").textContent = s.counters.rejected;
+        $("k-att").textContent = s.counters.attacksBlocked;
+        $("k-exe").textContent = s.counters.executed;
+        for (const mem of s.members) {
+          const g = document.querySelector(`[data-member="${mem.key}"]`);
+          if (!g) continue;
+          g.dataset.url = mem.actorUrl ?? "";
+          const color = mem.compromised ? "var(--warn)" : STATUS_COLOR[mem.status] ?? "var(--line-2)";
+          const ring = g.querySelector("[data-ring]");
+          ring.setAttribute("stroke", color);
+          ring.setAttribute("stroke-dasharray", mem.status === "non géré" ? "4 4" : "0");
+          g.querySelector("[data-hijack]").setAttribute("opacity", mem.compromised ? 1 : 0);
+          const st = g.querySelector("[data-status]");
+          st.textContent = mem.compromised ? "clé volée · " + mem.status : mem.status;
+          st.setAttribute("fill", color);
+        }
+        for (const z of s.zones) {
+          const t = document.querySelector(`[data-ks="${z.key}"]`);
+          if (t) t.setAttribute("opacity", z.armed ? 1 : 0);
+          const box = document.querySelector(`[data-zone="${z.key}"] rect`);
+          if (box) {
+            box.setAttribute("stroke", z.armed ? "var(--deny)" : "rgba(238,242,243,0.12)");
+            box.setAttribute("fill", z.armed ? "rgba(229,72,77,0.06)" : "rgba(238,242,243,0.025)");
+          }
+        }
+        const banner = $("banner");
+        if (s.agent.mode === "compromised") {
+          banner.style.display = "block";
+          banner.textContent = s.agent.isolatedAt
+            ? "Clé de l'agent Paiements révoquée — la passerelle refuse tout ce qu'il signe"
+            : s.agent.revokedAt
+              ? `Révocation en cours de propagation · ${Math.max(0, Math.ceil((s.agent.revokedAt + s.ttlSeconds * 1000 - s.now) / 1000))} s max`
+              : "Clé de l'agent Paiements volée — l'attaquant signe à sa place";
+        } else if (s.zones.some((z) => z.armed)) {
+          banner.style.display = "block";
+          banner.textContent = "Kill switch armé : " + s.zones.filter((z) => z.armed).map((z) => z.label).join(", ") + " suspendu — aucun certificat réémis";
+        } else banner.style.display = "none";
+        for (const l of s.links) {
+          const id = `${l.from}>${l.to}>${l.type}>${l.at}`;
+          if (seen.has(id)) continue;
+          seen.add(id);
+          if (seen.size > 2000) seen.clear();
+          animate(l);
+        }
+        renderPayments(s.payments);
+        renderFeed(s.feed);
+      }
+
+      function animate(l) {
+        const a = positions[l.from];
+        const b = positions[l.to];
+        if (!a || !b) return;
+        const mx = (a.x + b.x) / 2;
+        const my = (a.y + b.y) / 2 - Math.min(80, Math.hypot(b.x - a.x, b.y - a.y) * 0.18);
+        const d = `M${a.x},${a.y} Q${mx},${my} ${b.x},${b.y}`;
+        const color = l.ok ? "var(--ok)" : "var(--deny)";
+        const path = el("path", { d, fill: "none", stroke: color, "stroke-width": 2.2, opacity: 0.9, "stroke-dasharray": l.blocked ? "5 4" : "0", filter: "url(#glow)" }, $("edges"));
+        const len = path.getTotalLength();
+        const stop = l.blocked ? 0.45 : 1;
+        const dot = el("circle", { r: 4.5, fill: color }, $("fx"));
+        const start = performance.now();
+        const dur = l.type === "flux" ? 900 : 1300;
+        if (!l.blocked) {
+          path.setAttribute("stroke-dasharray", `${len}`);
+          path.setAttribute("stroke-dashoffset", `${len}`);
+        }
+        function frame(now) {
+          const k = Math.min(1, (now - start) / dur);
+          const p = path.getPointAtLength(len * stop * k);
+          dot.setAttribute("cx", p.x);
+          dot.setAttribute("cy", p.y);
+          if (!l.blocked) path.setAttribute("stroke-dashoffset", `${len * (1 - k)}`);
+          if (k < 1) return requestAnimationFrame(frame);
+          if (!l.ok) {
+            const x = el("text", { x: p.x, y: p.y + 6, "text-anchor": "middle", fill: "var(--deny)", "font-size": 22, "font-weight": 700 }, $("fx"));
+            x.textContent = "✕";
+            setTimeout(() => x.remove(), 1400);
+          }
+          setTimeout(() => {
+            path.style.transition = "opacity 600ms";
+            path.style.opacity = 0;
+            dot.remove();
+            setTimeout(() => path.remove(), 650);
+          }, l.type === "flux" ? 200 : 900);
+        }
+        requestAnimationFrame(frame);
+      }
+
+      const fmt = (n) => n.toLocaleString("fr-FR") + " €";
+      const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+      function renderPayments(list) {
+        const box = $("payments");
+        if (!list.length) return (box.innerHTML = '<div class="empty">Aucun virement pour l\'instant.</div>');
+        box.innerHTML = list
+          .slice(0, 6)
+          .map((p) => `<div class="pay ${p.status} ${p.suspicious ? "sus" : ""}"><span>${esc(p.id)} · ${esc(p.beneficiary)}</span><span class="amt">${fmt(p.amount)}</span><span class="st">${p.status === "execute" ? "✓ Exécuté" : p.status === "en_attente" ? "⏳ En attente de libération" : "Refusé"} — ${esc(p.note)}</span></div>`)
+          .join("");
+      }
+      function renderFeed(feed) {
+        const box = $("feed");
+        const fresh = feed.filter((e) => e.id > feedSeen);
+        if (!fresh.length) return;
+        feedSeen = feed[feed.length - 1].id;
+        for (const e of fresh) {
+          const div = document.createElement("div");
+          div.className = `ev ${e.level}`;
+          div.innerHTML = `<time>${new Date(e.at).toLocaleTimeString("fr-FR")}</time><span><b>${esc(e.source)}</b> — ${esc(e.text)}</span>`;
+          box.prepend(div);
+        }
+        while (box.children.length > 120) box.lastChild.remove();
+      }
+
+      async function poll() {
+        try {
+          const r = await fetch("/state");
+          const s = await r.json();
+          if (r.ok) render(s);
+          else $("wait").textContent = s.error;
+        } catch {
+          $("wait").textContent = "Démonstrateur injoignable.";
+        }
+        setTimeout(poll, 400);
+      }
+      poll();
+    </script>
+  </body>
+</html>

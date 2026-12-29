@@ -349,3 +349,35 @@ ledger write + audit entry); console revocation is observed the same way.
 - **Two kinds of compromise are modelled, deliberately different.** The radio attacker cannot sign
   as the C2, so orders die at the first check. The compromised drone holds its own key, so the fleet
   believes it within its rights until revocation — the demo shows that instead of hiding it.
+
+## Bank demonstrator
+
+`pnpm demo:bank` runs `src/bank/main.ts` at localhost:3014 against the isolated simulator — a flow
+view (`/`) and a six-scene presenter console (`/console`). See [BANK_DEMO.md](BANK_DEMO.md) for the
+French talk track (innovation/IT audience; the e-mail prompt injection is the climax). It follows
+the ECW demonstrator's model — `bank-` registrations approved on arrival via `approvePending`, a
+stand-shortcut revocation, the same `mesh.ts` signing/verification — with these differences:
+
+- **The scenario is data** (`scenario.ts`): the custom-capability registry, the members, the
+  e-mails, the injection plan, the shadow-AI discovery. Amount and beneficiary rules are expressed
+  as *separate capabilities* (`paiement:preparer.gros`, `paiement:beneficiaire.nouveau`) chosen by
+  `submissionRequirements`, so the gateway's decision is still a plain capability check on a
+  verified staple.
+- **The LLM obeys on purpose.** The injection scene replays `INJECTION_PLAN` as the hijacked agent's
+  intent; every step is then a real signed message or a real local certificate check. A demo where
+  the model resisted would be demonstrating the model.
+- **The kill switch is armed in the console only.** The presenter just polls `KillSwitch` rows
+  (`/ks/test` runs one Paiements and one Risques exchange). Writing the row from here would skip the
+  console's push (`notifyKillSwitchArmed`), so suspension would land on the next staple refresh
+  instead — a different demo.
+- **Claude Code is a `harness` member started on demand** (`onDemand`), not approved until
+  "Mettre sous contrôle". Its decisions are capability checks plus the `sdk-go/toolgate` floor
+  mirrored in `FLOOR`/`onFloor`, because an approval cannot set a per-path scope today; the console
+  says so. Its `hook_audit` / `hook_coverage` and the sensor's `sensor_telemetry` go over the real
+  WS protocol (the SDK's message-type union does not list the hook types yet, hence the `as never`).
+- **Every runtime has an `error` listener** that logs and `dropConnection()`s. Without it, a
+  `cert_challenge` racing an approval's reconnect (seen on the harness after a restart) emitted an
+  unhandled `error` and killed the whole stand.
+- **The shadow-AI counters stay honest**: governing Claude Code is "1/3 sous contrôle", not "0
+  secrets" — the discovered secrets live outside the toolgate floor, and Codex and the MCP server
+  remain ungoverned.

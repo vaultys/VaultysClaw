@@ -55,7 +55,8 @@
     "setup": "bash quick-start.sh",
     "setup:down": "bash quick-start.sh --down",
     "demo": "pnpm simulator:prisma && sh -c 'set -a; . ./docker/simulator.env; set +a; exec pnpm --filter @vaultysclaw/simulator guided'",
-    "demo:ecw": "pnpm simulator:prisma && sh -c 'set -a; . ./docker/simulator.env; set +a; exec pnpm --filter @vaultysclaw/simulator ecw'"
+    "demo:ecw": "pnpm simulator:prisma && sh -c 'set -a; . ./docker/simulator.env; set +a; exec pnpm --filter @vaultysclaw/simulator ecw'",
+    "demo:bank": "pnpm simulator:prisma && sh -c 'set -a; . ./docker/simulator.env; set +a; exec pnpm --filter @vaultysclaw/simulator bank'"
   },
   "devDependencies": {
     "@types/node": "^22.20.1",

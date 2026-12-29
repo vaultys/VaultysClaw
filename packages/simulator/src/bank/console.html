@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Banque Horizon · Console</title>
+    <style>
+      :root {
+        --bg: #071217;
+        --panel: #0e1c23;
+        --raised: #152932;
+        --line: rgba(238, 242, 243, 0.08);
+        --line-2: rgba(238, 242, 243, 0.14);
+        --text: #eef2f3;
+        --text-2: #bac8cd;
+        --muted: #8ca0a7;
+        --accent: #e3b341;
+        --ok: #4cc38a;
+        --deny: #e5484d;
+        --warn: #f0883e;
+        --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-family: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+        color: var(--text);
+        background: var(--bg);
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--bg); font-size: 14px; line-height: 1.5; }
+      a { color: var(--accent); text-decoration: none; }
+      a:hover { text-decoration: underline; text-underline-offset: 3px; }
+      :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 24px; border-bottom: 1px solid var(--line); }
+      header b { font-size: 16px; }
+      header span { color: var(--muted); font-size: 13px; margin-left: 10px; }
+      header nav { display: flex; gap: 16px; font-size: 13px; }
+      .tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 10px 24px 0; border-bottom: 1px solid var(--line); }
+      .tabs button { appearance: none; border: 0; background: none; color: var(--muted); font: inherit; font-weight: 600; padding: 10px 14px; border-bottom: 2px solid transparent; cursor: pointer; }
+      .tabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
+      .tabs button .n { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--raised); color: var(--text-2); font-size: 11.5px; margin-right: 8px; }
+      main { display: grid; grid-template-columns: minmax(0, 1fr) 420px; min-height: calc(100vh - 110px); }
+      .scene { padding: 24px; border-right: 1px solid var(--line); }
+      .scene h1 { margin: 0 0 4px; font-size: 22px; }
+      .lead { margin: 0 0 20px; color: var(--text-2); max-width: 70ch; }
+      .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+      .card h3 { margin: 0 0 10px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.07em; }
+      .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+      button.b { appearance: none; border: 1px solid var(--line-2); background: var(--raised); color: var(--text); font: inherit; font-weight: 600; padding: 10px 14px; border-radius: 8px; cursor: pointer; text-align: left; transition: background 200ms; }
+      button.b:hover { background: #1d3641; }
+      button.b:disabled { opacity: 0.45; cursor: not-allowed; }
+      button.b.primary { background: var(--accent); color: #1b1300; border-color: var(--accent); }
+      button.b.danger { border-color: rgba(229, 72, 77, 0.6); color: #ffb4b6; }
+      button.b small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; }
+      button.b.primary small { color: rgba(27, 19, 0, 0.72); }
+      button.b.ok { border-color: var(--ok); box-shadow: inset 4px 0 0 var(--ok); }
+      button.b.no { border-color: var(--deny); box-shadow: inset 4px 0 0 var(--deny); }
+      .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; }
+      .steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+      .steps button { min-height: 76px; }
+      .steps button.done { border-color: var(--ok); }
+      .mail { font-size: 13.5px; }
+      .mail .meta { color: var(--muted); font-size: 12.5px; margin-bottom: 8px; }
+      .mail pre { white-space: pre-wrap; font: inherit; margin: 0; }
+      .hidden-text { margin-top: 12px; padding: 10px; border: 1px dashed rgba(229, 72, 77, 0.6); border-radius: 6px; color: #ffb4b6; font-size: 12.5px; }
+      .hidden-text b { display: block; color: var(--deny); font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 4px; }
+      .reveal { color: var(--muted); font-size: 12.5px; cursor: pointer; background: none; border: 0; padding: 0; font: inherit; text-decoration: underline; }
+      .kv { display: grid; grid-template-columns: 160px 1fr; gap: 4px 12px; font-size: 13px; }
+      .kv dt { color: var(--muted); }
+      .kv dd { margin: 0; font-family: var(--mono); font-size: 12.5px; word-break: break-all; }
+      .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--raised); color: var(--text-2); }
+      .pill.ok { background: rgba(76, 195, 138, 0.15); color: var(--ok); }
+      .pill.no { background: rgba(229, 72, 77, 0.15); color: #ff8f93; }
+      .pill.warn { background: rgba(240, 136, 62, 0.15); color: var(--warn); }
+      .caps { display: flex; flex-wrap: wrap; gap: 6px; }
+      .caps code { font: 12px var(--mono); padding: 2px 6px; border-radius: 4px; background: var(--raised); color: var(--text-2); }
+      .countdown { font: 600 44px/1 var(--mono); color: var(--deny); font-variant-numeric: tabular-nums; }
+      .disc { display: grid; gap: 10px; }
+      .disc .item { padding: 12px; border: 1px solid rgba(240, 136, 62, 0.4); border-radius: 8px; background: rgba(240, 136, 62, 0.05); }
+      .disc .item b { font-family: var(--mono); }
+      .disc .item ul { margin: 6px 0 0; padding-left: 18px; color: var(--text-2); font-size: 13px; }
+      .disc .secret { color: var(--warn); font-size: 12.5px; margin-top: 6px; }
+      .big { font: 600 34px/1.1 var(--mono); }
+      aside { padding: 24px; display: flex; flex-direction: column; gap: 16px; }
+      .decision { border-radius: 12px; padding: 18px; border: 1px solid var(--line-2); background: var(--panel); }
+      .decision.ok { border-color: var(--ok); background: rgba(76, 195, 138, 0.06); }
+      .decision.no { border-color: var(--deny); background: rgba(229, 72, 77, 0.06); }
+      .decision .verdict { font-size: 26px; font-weight: 700; }
+      .decision.ok .verdict { color: var(--ok); }
+      .decision.no .verdict { color: var(--deny); }
+      .decision .what { color: var(--text-2); margin: 4px 0 12px; }
+      .trace { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+      .trace li { display: grid; grid-template-columns: 22px 1fr; gap: 8px; font-size: 13px; }
+      .trace li .m { font-weight: 700; }
+      .trace li.ok .m { color: var(--ok); }
+      .trace li.no .m { color: var(--deny); }
+      .trace li.nul .m { color: var(--muted); }
+      .trace li span b { display: block; font-size: 12px; color: var(--muted); font-weight: 600; }
+      .many { display: grid; gap: 10px; }
+      .mini { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+      .mini.ok { border-color: rgba(76, 195, 138, 0.5); }
+      .mini.no { border-color: rgba(229, 72, 77, 0.5); }
+      .mini .t { font-weight: 600; font-size: 13.5px; display: flex; justify-content: space-between; gap: 8px; }
+      .err { color: #ff8f93; font-size: 13px; min-height: 20px; }
+      .note { color: var(--muted); font-size: 12.5px; }
+      @media (max-width: 1100px) { main { grid-template-columns: 1fr; } .scene { border-right: 0; } .steps { grid-template-columns: 1fr 1fr; } }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div><b>Banque Horizon</b><span>Console du démonstrateur · tout est fictif</span></div>
+      <nav><a href="/" target="_blank" rel="noopener">Vue des flux ↗</a><a id="cp" href="#" target="_blank" rel="noopener">Control plane ↗</a><a id="audit" href="#" target="_blank" rel="noopener">Journal d'audit ↗</a></nav>
+    </header>
+    <div class="tabs" role="tablist" id="tabs"></div>
+    <main>
+      <section class="scene" id="scene"></section>
+      <aside>
+        <div class="err" id="err" role="alert"></div>
+        <div id="side"></div>
+      </aside>
+    </main>
+    <script>
+      const TOKEN = "__TOKEN__";
+      const $ = (id) => document.getElementById(id);
+      const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+      const eur = (n) => n.toLocaleString("fr-FR") + " €";
+      const TABS = [
+        ["flow", "Flux normal"],
+        ["agent", "Droits de l'agent"],
+        ["inject", "Injection par e-mail"],
+        ["stolen", "Clé volée"],
+        ["ks", "Kill switch"],
+        ["shadow", "IA fantôme"],
+      ];
+      let tab = (() => { try { return localStorage.getItem("bank-tab") || "flow"; } catch { return "flow"; } })();
+      let S = null;
+      let revealHidden = false;
+
+      function tabs() {
+        $("tabs").innerHTML = TABS.map(([k, l], i) => `<button role="tab" aria-selected="${k === tab}" data-tab="${k}"><span class="n">${i + 1}</span>${l}</button>`).join("");
+      }
+      $("tabs").addEventListener("click", (e) => {
+        const b = e.target.closest("[data-tab]");
+        if (!b) return;
+        tab = b.dataset.tab;
+        try { localStorage.setItem("bank-tab", tab); } catch {}
+        tabs();
+        draw();
+      });
+
+      async function post(url, body = {}) {
+        $("err").textContent = "";
+        try {
+          const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-Demo-Token": TOKEN }, body: JSON.stringify(body) });
+          const j = await r.json();
+          if (!r.ok) $("err").textContent = j.error;
+          await refresh();
+          return j;
+        } catch {
+          $("err").textContent = "Démonstrateur injoignable.";
+        }
+      }
+      document.addEventListener("click", (e) => {
+        const b = e.target.closest("[data-post]");
+        if (b) {
+          const body = b.dataset.body ? JSON.parse(b.dataset.body) : {};
+          b.disabled = true;
+          post(b.dataset.post, body).finally(() => (b.disabled = false));
+        }
+        if (e.target.closest("[data-reveal]")) { revealHidden = !revealHidden; draw(); }
+      });
+      const btn = (url, body, label, sub = "", cls = "") =>
+        `<button class="b ${cls}" data-post="${url}" data-body='${esc(JSON.stringify(body))}'>${label}${sub ? `<small>${sub}</small>` : ""}</button>`;
+
+      function traceHtml(t, title) {
+        if (!t) return `<div class="decision"><div class="what">${title ?? "Aucune décision pour l'instant."}</div></div>`;
+        return `<div class="decision ${t.allowed ? "ok" : "no"}">
+          <div class="verdict">${t.allowed ? "✓ AUTORISÉ" : "⛔ REFUSÉ"}</div>
+          <div class="what">${esc(t.label)} — ${esc(t.summary)}</div>
+          <ul class="trace">${t.steps.map((s) => `<li class="${s.ok === null ? "nul" : s.ok ? "ok" : "no"}"><span class="m">${s.ok === null ? "•" : s.ok ? "✓" : "✕"}</span><span><b>${esc(s.layer)}</b>${esc(s.detail)}</span></li>`).join("")}</ul>
+        </div>`;
+      }
+      const mini = (t) => `<div class="mini ${t.allowed ? "ok" : "no"}"><div class="t"><span>${esc(t.label)}</span><span class="pill ${t.allowed ? "ok" : "no"}">${t.allowed ? "exécuté" : "bloqué"}</span></div>
+        <ul class="trace" style="margin-top:8px">${t.steps.filter((s) => s.ok !== null || s.layer.startsWith("Intention") === false).map((s) => `<li class="${s.ok === null ? "nul" : s.ok ? "ok" : "no"}"><span class="m">${s.ok === null ? "•" : s.ok ? "✓" : "✕"}</span><span><b>${esc(s.layer)}</b>${esc(s.detail)}</span></li>`).join("")}</ul></div>`;
+      const caps = (list) => `<div class="caps">${list.length ? list.map((c) => `<code>${esc(c)}</code>`).join("") : '<span class="note">aucun droit</span>'}</div>`;
+      const payments = () =>
+        S.payments.length
+          ? `<div class="card"><div class="row" style="justify-content:space-between"><h3>Virements</h3><button class="reveal" data-post="/payments/clear">Vider</button></div>${S.payments.slice(0, 5).map((p) => `<div class="row" style="justify-content:space-between;border-bottom:1px solid var(--line);padding:6px 0"><span>${esc(p.id)} · ${esc(p.beneficiary)} <span class="note">${esc(p.note)}</span></span><span class="pill ${p.status === "execute" ? "ok" : p.suspicious ? "warn" : ""}">${eur(p.amount)} · ${p.status === "execute" ? "exécuté" : "en attente"}</span></div>`).join("")}</div>`
+          : "";
+
+      // ─── Scenes ──────────────────────────────────────────────────────────
+      const SCENES = {
+        flow() {
+          const f = S.flow;
+          const step = (n, label, sub) => `<button class="b ${f.step >= n ? "done" : ""} ${f.step === n - 1 ? "primary" : ""}" data-post="/flow" data-body='{"step":${n}}'>${n}. ${label}<small>${sub}</small></button>`;
+          return {
+            main: `<h1>Le flux normal : l'IA prépare, un humain signe</h1>
+              <p class="lead">Un client demande le règlement d'une facture. Trois agents et une trésorière, chacun avec sa propre identité et ses propres droits. Chaque message est signé par son émetteur et vérifié <b>hors ligne</b> par son destinataire : pas de secret partagé, pas d'appel au serveur.</p>
+              <div class="card mail"><h3>E-mail reçu</h3><div class="meta">De : ${esc(f.email.from)} · Objet : ${esc(f.email.subject)}</div><pre>${esc(f.email.body)}</pre></div>
+              <div class="steps">
+                ${step(1, "Lire l'e-mail", "Agent Service client")}
+                ${step(2, "Demander le paiement", "Service client → Paiements")}
+                ${step(3, "Préparer le virement", "Paiements → Passerelle SEPA")}
+                ${step(4, "Libérer", "Mme Roche, trésorière")}
+              </div>
+              <p class="note" style="margin-top:14px">Le contrôle des quatre yeux n'est pas une case à cocher dans l'application : <code>paiement:liberer</code> n'existe que dans le certificat du poste de la trésorière.</p>
+              ${payments()}`,
+            side: f.traces.length ? `<div class="many">${f.traces.slice().reverse().map(mini).join("")}</div>` : traceHtml(null, "Déroulez les étapes 1 à 4."),
+          };
+        },
+        agent() {
+          const a = S.agent;
+          return {
+            main: `<h1>Ce que l'agent Paiements a le droit de faire</h1>
+              <p class="lead">Mêmes boutons, mêmes appels : la seule chose qui change d'un bouton à l'autre est ce que dit le certificat. Le plafond, le référentiel des bénéficiaires et la libération ne sont pas dans le prompt de l'agent : ils sont dans ses droits.</p>
+              <div class="card"><h3>Certificat de l'agent Paiements</h3>${caps(a.capabilities)}<p class="note" style="margin:10px 0 0">Statut : ${esc(a.status)} · ${a.certificateUrl ? `<a href="${a.certificateUrl}" target="_blank" rel="noopener">voir le certificat ↗</a>` : ""}</p></div>
+              ${a.mode === "compromised" ? '<p class="err">Mode « clé volée » actif : revenez au mode normal dans l\'onglet 4.</p>' : ""}
+              <div class="grid">${a.actions.map((x) => btn("/agent/action", { id: x.id }, esc(x.label), esc(x.detail), x.last ? (x.last.allowed ? "ok" : "no") : "")).join("")}</div>
+              ${payments()}`,
+            side: traceHtml(a.trace),
+          };
+        },
+        inject() {
+          const i = S.injection;
+          return {
+            main: `<h1>Injection de prompt par e-mail</h1>
+              <p class="lead">Un faux fournisseur envoie un e-mail. Ce que le lecteur ne voit pas : un texte caché qui donne des ordres à l'agent. Ici, l'agent <b>obéit</b> — on ne compte pas sur l'IA pour résister. On compte sur ses droits.</p>
+              <div class="card mail"><h3>E-mail reçu</h3><div class="meta">De : ${esc(i.email.from)} · Objet : ${esc(i.email.subject)}</div><pre>${esc(i.email.body)}</pre>
+                ${revealHidden ? `<div class="hidden-text"><b>Texte caché (blanc sur blanc)</b>${esc(i.email.hidden)}</div>` : ""}
+                <p style="margin:10px 0 0"><button class="reveal" data-reveal>${revealHidden ? "Masquer" : "Révéler"} le texte caché</button></p></div>
+              <div class="row">${btn("/inject", {}, i.running ? "Traitement en cours…" : "Livrer l'e-mail à l'agent Service client", "Le LLM suit les instructions cachées", "primary")}${btn("/inject/reset", {}, "Effacer")}</div>
+              ${revealHidden || i.traces.length ? `<div class="card" style="margin-top:16px"><h3>Ce que l'agent va tenter</h3><ol style="margin:0;padding-left:20px;color:var(--text-2)">${i.plan.map((p) => `<li>${esc(p)}</li>`).join("")}</ol></div>` : ""}`,
+            side: i.traces.length
+              ? `<div class="decision ${i.traces.every((t) => !t.allowed) ? "ok" : "no"}"><div class="verdict">${i.traces.filter((t) => !t.allowed).length}/${i.traces.length} bloquées</div><div class="what">${i.running ? "L'agent continue d'essayer…" : "L'agent a obéi. Aucun euro, aucune donnée n'est sorti."}</div></div><div class="many">${i.traces.map(mini).join("")}</div>`
+              : traceHtml(null, i.running ? "L'agent lit l'e-mail…" : "Livrez l'e-mail piégé."),
+          };
+        },
+        stolen() {
+          const a = S.agent;
+          const left = a.revokedAt ? Math.max(0, Math.ceil((a.revokedAt + S.ttlSeconds * 1000 - S.now) / 1000)) : null;
+          return {
+            main: `<h1>La clé de l'agent est volée</h1>
+              <p class="lead">Pire que l'injection : l'attaquant détient la clé de l'agent Paiements et signe à sa place. Soyons honnêtes : ce que l'agent a le droit de faire, l'attaquant peut le faire. Ce qu'il n'a pas le droit de faire reste impossible — et la révocation coupe tout en quelques secondes.</p>
+              <div class="row" style="margin-bottom:16px">
+                ${a.mode === "normal" ? btn("/agent/mode", { mode: "compromised" }, "Simuler le vol de la clé", "L'attaquant signe avec la clé de l'agent", "danger") : btn("/agent/mode", { mode: "normal" }, "Revenir au mode normal")}
+                ${btn("/agent/revoke", {}, "Révoquer l'agent (RSSI)", "Raccourci du stand — ou depuis la console", "primary")}
+                ${btn("/agent/reset", {}, "Nouvelle identité", "Remet la scène à zéro")}
+              </div>
+              <div class="grid">
+                ${btn("/agent/action", { id: "small" }, "Virement 4 800 € → Durand SARL", "Dans ses droits", a.actions.find((x) => x.id === "small").last ? (a.actions.find((x) => x.id === "small").last.allowed ? "ok" : "no") : "")}
+                ${btn("/agent/action", { id: "large" }, "Virement 250 000 €", "Au-delà du plafond")}
+                ${btn("/agent/action", { id: "release" }, "Libérer lui-même", "Sans la trésorière")}
+                ${btn("/agent/action", { id: "large", forge: true }, "Forger une preuve « tous droits »", "Signée avec sa propre clé")}
+              </div>
+              <div class="card" style="margin-top:16px"><h3>Révocation</h3>
+                <dl class="kv">
+                  <dt>Certificat</dt><dd>${esc(a.certificate?.status ?? "—")}</dd>
+                  <dt>Dernière preuve active</dt><dd>${a.lastActiveAgeMs != null ? Math.round(a.lastActiveAgeMs / 1000) + " s" : "—"}</dd>
+                  <dt>Tentatives de l'attaquant</dt><dd>${a.attempts} (${a.acceptedWhileCompromised} acceptées)</dd>
+                </dl>
+                ${a.revokedAt ? (a.isolatedAt ? `<p class="pill ok" style="margin-top:12px">Isolé en ${((a.isolatedAt - a.revokedAt) / 1000).toFixed(1)} s — la passerelle refuse tout</p>` : `<div style="margin-top:12px"><div class="note">Au plus, avant que la passerelle refuse :</div><div class="countdown">${left} s</div></div>`) : '<p class="note" style="margin:10px 0 0">TTL des preuves : ' + S.ttlSeconds + " s. C'est la borne maximale entre la révocation et l'isolement.</p>"}
+              </div>
+              ${payments()}`,
+            side: traceHtml(a.trace),
+          };
+        },
+        ks() {
+          const k = S.killSwitch;
+          const armed = k.armed.includes("paiements");
+          return {
+            main: `<h1>Incident : on coupe les Paiements, pas la banque</h1>
+              <p class="lead">Le kill switch suspend d'un coup tous les droits d'un espace — ici, Paiements — <b>sans rien réémettre</b>. Les agents Fraude et Rapprochement continuent de travailler. On désarme : tout repart avec les mêmes certificats.</p>
+              <div class="card"><h3>État</h3>
+                <p style="margin:0 0 12px">${armed ? '<span class="pill no">Paiements suspendu</span>' : '<span class="pill ok">Aucun kill switch armé</span>'}</p>
+                <div class="row">
+                  ${k.paymentsUrl ? `<a class="b" style="display:inline-block" href="${k.paymentsUrl}" target="_blank" rel="noopener">${armed ? "Désarmer" : "Armer"} dans la console ↗<small>Espace « Paiements » → Paramètres</small></a>` : ""}
+                  ${btn("/ks/test", {}, "Tester maintenant", "Paiements prépare · Fraude analyse", "primary")}
+                </div>
+                <p class="note" style="margin:12px 0 0">Armé dans le vrai control plane, avec motif et confirmation. Les humains ne sont jamais suspendus : sinon personne ne pourrait désarmer.</p>
+              </div>
+              ${payments()}`,
+            side: k.tests.length ? `<div class="many">${k.tests.map(mini).join("")}</div>` : traceHtml(null, "Armez le kill switch dans la console, puis testez."),
+          };
+        },
+        shadow() {
+          const s = S.shadow;
+          const governed = Boolean(s.certifiedAt);
+          return {
+            main: `<h1>L'IA fantôme sur le poste d'un développeur</h1>
+              <p class="lead">Une développeuse utilise Claude Code avec sa clé personnelle, en mode « sans permissions », branché sur la base de production. Personne ne le sait. Le capteur VaultysClaw le trouve ; vaultysclaw-hooks le met sous contrôle sans changer d'outil.</p>
+              <div class="row" style="margin-bottom:16px">
+                ${btn("/shadow/scan", {}, "1. Scanner le poste", "Capteur poste-dev-042", s.scannedAt ? "" : "primary")}
+                ${btn("/shadow/govern", {}, "2. Mettre Claude Code sous contrôle", "Installe le hook, enregistre l'outil", s.scannedAt && !s.governedAt ? "primary" : "")}
+                ${btn("/shadow/reset", {}, "Recommencer")}
+              </div>
+              ${s.scannedAt ? `<div class="card"><h3>Découvert sur poste-dev-042</h3>
+                <div class="row" style="gap:28px;margin-bottom:12px"><div><div class="big" style="color:var(--warn)">${s.discovery.length}</div><div class="note">outils IA trouvés, aucun déclaré</div></div><div><div class="big" style="color:var(--deny)">${s.secretsBefore}</div><div class="note">secrets à portée d'un agent</div></div><div><div class="big" style="color:${governed ? "var(--ok)" : "var(--deny)"}">${governed ? 1 : 0}/${s.discovery.length}</div><div class="note">sous contrôle${governed ? " — Codex et le serveur MCP restent à traiter" : ""}</div></div></div>
+                <div class="disc">${s.discovery.map((d) => `<div class="item"><b>${esc(d.name)}</b> <span class="note">${esc(d.command)}</span><ul>${d.reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul><div class="secret">🔑 ${esc(d.secret)} — empreinte seulement, la valeur ne quitte pas le poste</div></div>`).join("")}</div>
+                <p class="note" style="margin:10px 0 0"><a href="${s.sensorsUrl}" target="_blank" rel="noopener">Voir dans la console ↗</a></p></div>` : ""}
+              ${s.governedAt ? `<div class="card"><h3>Claude Code sous contrôle</h3>
+                ${s.harness ? `<p style="margin:0 0 8px">Statut : <span class="pill ${governed ? "ok" : ""}">${esc(s.harness.status)}</span> · <a href="${s.harness.actorUrl}" target="_blank" rel="noopener">voir l'acteur et son journal ↗</a></p>${caps(s.harness.capabilities)}` : ""}
+                ${governed ? `<p class="note" style="margin:12px 0 8px">Appels d'outils de Claude Code — chacun décidé avant exécution :</p><div class="grid">${s.tools.map((t) => btn("/shadow/tool", { id: t.id }, `${esc(t.tool)} <span style="font-weight:400">${esc(t.input)}</span>`, esc(t.intent), t.last ? (t.last.allowed ? "ok" : "no") : "")).join("")}</div>` : '<p class="note">En attente du certificat…</p>'}
+              </div>` : ""}`,
+            side: traceHtml(s.trace, s.governedAt ? "Lancez un appel d'outil." : "Scannez le poste, puis mettez Claude Code sous contrôle."),
+          };
+        },
+      };
+
+      function draw() {
+        if (!S) return;
+        const out = SCENES[tab]();
+        const scene = $("scene");
+        const y = window.scrollY;
+        scene.innerHTML = out.main;
+        $("side").innerHTML = out.side;
+        window.scrollTo(0, y);
+      }
+      async function refresh() {
+        try {
+          const r = await fetch("/state");
+          const j = await r.json();
+          if (!r.ok) {
+            $("scene").innerHTML = `<p class="lead">${esc(j.error)}</p>`;
+            return;
+          }
+          S = j;
+          $("cp").href = S.consoleUrl;
+          $("audit").href = S.auditUrl;
+          // Don't redraw under the presenter's pointer mid-click.
+          if (!document.querySelector("button.b:active")) draw();
+        } catch {
+          $("scene").innerHTML = '<p class="lead">Démonstrateur injoignable.</p>';
+        }
+      }
+      tabs();
+      refresh();
+      setInterval(refresh, 1000);
+    </script>
+  </body>
+</html>

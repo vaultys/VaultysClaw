@@ -120,16 +120,23 @@ is produced at push time.
 
 ## `harness` — supervised coding harness
 
-The same Go binary again, in its third role: **supervise**. It launches a coding
-harness — Claude Code today — and decides *every tool call* locally from a signed
-grant and a signed rule set, with no control-plane round trip.
+Decides *every tool call* a coding harness makes, locally, from a signed grant and
+a signed rule set, with no control-plane round trip. Two implementations register
+as this kind and share one decision engine (`sdk-go/toolgate`):
+
+- **`vaultysclaw-sensor`'s supervise role** launches a harness — Claude Code — and
+  can confine it with an OS sandbox (macOS).
+- **[vaultysclaw-hooks](/docs/guides/harness-hooks)** installs into the hook
+  systems of Claude Code, Codex, Cursor, Gemini CLI, Copilot CLI and Cline, on any
+  OS, with no sandbox. It also reports its tool-call decisions and a per-harness
+  coverage level, which the Actor page shows.
 
 | | |
 |---|---|
-| **Implementation** | `vaultysclaw-sensor` (Go), supervise role |
+| **Implementation** | `vaultysclaw-sensor` (Go), supervise role; or `vaultysclaw-hooks` (Go) |
 | **`kindConfig`** | `mode`, `sandbox`, `resourceRules`, `maxStatusAgeSeconds` |
 | **Capabilities** | Standard agent list |
-| **Admin panel adds** | Mode and confinement settings, the resource-rule list, and delivery state |
+| **Admin panel adds** | Mode and confinement settings, the resource-rule list, and delivery state; for vaultysclaw-hooks hosts, harness coverage and recent tool-call decisions |
 
 Deliberately shaped as the proxy's sibling: same unsigned-in-the-database storage,
 same sign-at-push-time rule set, same `maxStatusAgeSeconds` semantics. The two

@@ -27,6 +27,7 @@ description: Processes, environment variables, network posture, and what to back
 | `APP_URL` | — | Overrides `NEXTAUTH_URL` when building deep links in webhook payloads and alerts |
 | `CONTROLPLANE_PORT` | — | HTTP port, default 3001 |
 | `CONTROLPLANE_WS_PORT` | — | WebSocket port, default 8081 |
+| `CONTROLPLANE_BOOTSTRAP_TOKEN` | — | Setup token for the [first admin](/docs/guides/bootstrap#the-setup-token). Unset ⇒ one is generated at boot and printed in the server log. |
 | `REDIS_URL` | — | BullMQ queue. Unset ⇒ webhooks and channels no-op. |
 | `APPRISE_API_URL` | — | Apprise base URL. Unset ⇒ notification channels off. |
 | `NEXT_PUBLIC_WALLET_URL` | — | Wallet app URL used to build the QR deep link |

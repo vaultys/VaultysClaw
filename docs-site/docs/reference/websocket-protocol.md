@@ -42,6 +42,8 @@ interface ProtocolMessage {
 | `actor_config` | CP → Actor | Kind-specific configuration push |
 | `kill_switch` | CP → Actor | An emergency [kill switch](/docs/guides/kill-switch) covering this Actor was armed — pushed just before the socket is closed |
 | `sensor_telemetry` | Actor → CP | Sensor workload observations |
+| `hook_audit` | Actor → CP | A vaultysclaw-hooks host's tool-call decisions (`harness` kind only) |
+| `hook_coverage` | Actor → CP | A vaultysclaw-hooks host's per-harness coverage (`harness` kind only) |
 | `error` | CP → Actor | Protocol error |
 
 ## Registration
@@ -133,25 +135,50 @@ connected.
 
 ## Status checks
 
+Both messages carry a single signed token — the same packcert envelope as a
+grant, `base64(len | msgpack(body) | signature)`:
+
 ```ts
-interface CertStatusRequestPayload {
+interface CertStatusRequestPayload  { certToken: string } // signed by the requester
+interface CertStatusResponsePayload { certToken: string } // signed by the control plane
+
+// The signed bodies:
+interface CertStatusRequestBody {
+  type: "cert_status_request";
   certId: string;
   requesterDid: string;
   nonce: string;
-  signature: string;
+  issuedAt: number;          // ms since epoch
 }
 
-interface CertStatusResponsePayload {
+interface CertStatusResponseBody {
+  type: "cert_status_response";
   certId: string;
   agentDid: string;
   status: "active" | "revoked" | "superseded" | "expired";
-  capabilities: string[];
+  capabilities: string[];    // what is still in force — may be narrower than the grant
   resourceLimits: ResourceLimits | null;
-  checkedAt: number;
-  expiresAt: number;
-  signature: string;  // signed by the control plane
+  scope: CertScope | null;
+  checkedAt: number;         // ms since epoch, the control plane's clock
+  expiresAt: number | null;
 }
 ```
+
+The request is verified against the key the connection authenticated with. The
+response carries no nonce, so a client with one request in flight matches it to
+that request — and should apply an unmatched but verified response anyway: it is
+a signed statement about its own certificate, and ignoring it would mean
+ignoring a revocation.
+
+**Apply the capability list, not just the status.** Custom capabilities deleted
+from the registry, and grants suspended by a [kill switch](/docs/guides/kill-switch)
+(signed as `revoked`), reach a holder this way. A client should intersect it with
+what its grant listed, so a status check can narrow a grant but never widen it.
+
+Both SDKs speak this exchange: TypeScript (`signCertStatusRequestCert` /
+`verifyCertStatusResponseCert`) and Go (`sdk-go/grant`'s `SignStatusRequest` /
+`VerifyStatusResponse` / `ApplyStatus`), held to each other by conformance
+fixtures in both directions.
 
 The requester must be an authenticated Actor — never anonymous. Every request is
 recorded as a status-check row and surfaces on the certificate's detail page.
@@ -216,6 +243,36 @@ the envelope.
 Observations upsert by device and workload fingerprint — current state, not an
 append-only log. Host metadata from the batch merges into the Actor's
 `kindConfig`; kind-specific fields do not get their own columns.
+
+## Hook audit and coverage
+
+Two messages a [vaultysclaw-hooks](/docs/guides/harness-hooks) agent sends. Both
+are accepted only from an authenticated Actor of kind `harness`, attributed to
+the connection's own DID, and **displayed, never decided on**: they are the
+host's account of itself.
+
+```ts
+interface HookAuditPayload { events: unknown[] }   // ≤ 500 per message
+type HookCoveragePayload = {
+  mode: "enforce" | "observe";
+  scope: "machine" | "user";
+  tamperResistant: boolean;
+  vendors: { vendor: string; level: "enforcing" | "partial" | "observe" | "ungoverned";
+             found: boolean; reasons?: string[] }[];
+};
+```
+
+`hook_audit` events are the host's spool lines, each with a client-generated `id`.
+Delivery is at least once; the control plane stores `(actorDid, id)` uniquely, so
+a re-sent batch is absorbed. Each event is validated on arrival — unknown fields
+dropped, strings clipped, future timestamps clamped — and never carries tool
+arguments, prompts or file contents.
+
+`hook_coverage` replaces the previous report. An unrecognised level is stored as
+`ungoverned`, and tamper resistance is only recorded at machine scope. A report
+worse than the previous one raises
+[`harness.coverage_degraded`](/docs/reference/webhook-events#proxy--harness);
+a newly stored enforce-mode refusal raises `harness.tool_denied`.
 
 ## Integration traps
 

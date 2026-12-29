@@ -24,6 +24,34 @@ It fires **at most once per deployment**. The existence check runs every time, s
 the moment any `admin_console_access` certificate exists — bootstrap or
 otherwise — every later registration falls through to the normal approval flow.
 
+## The setup token
+
+"The first human to log in becomes admin" would otherwise mean **whoever reaches
+`/login` first owns the deployment** — a race against anyone who can reach the
+port. So while no human exists yet, the login routes hand out a registration code
+only to a request carrying the deployment's **setup token**:
+
+```
+https://controlplane.example.com/login?setup=<token>
+```
+
+Where the token comes from:
+
+- **`CONTROLPLANE_BOOTSTRAP_TOKEN`**, if you set it. You chose it, so you already
+  know it; it is never logged.
+- Otherwise the control plane **generates one at boot** and prints it once in its
+  server log, as a ready-to-open `/login?setup=…` link. Only its hash is stored. A
+  restart issues a new one, and the old link stops working.
+
+Without the token, the login page says there is no administrator yet and points
+you at the link in the server log, rather than offering a code that cannot work.
+
+Once any human exists the token is dead by construction — registration no longer
+goes through this path — and the stored hash is deleted at the next boot. A
+non-production build, or one with `NEXT_PUBLIC_ALLOW_DEV_LOGIN=1`, accepts
+browser-minted identities and needs no token — which is exactly why that variable
+must stay unset in production (see [Deployment](/docs/guides/deployment)).
+
 ## The race is closed properly
 
 The existence check and the insert are atomic. A fixed certificate id doubles as

@@ -947,10 +947,18 @@ The control plane as a token issuer and OAuth authorization server. Design and t
 | `srp-sessions.ts` | VaultysID exchanges over HTTP |
 | `signing-keys.ts` | our ES256 keys and their rotation |
 | `issuer-keys.ts`, `safe-fetch.ts` | a trusted platform's keys, and the only way we fetch a URL it controls |
+| `inspect.ts` | the token inspector: runs the real checks and says which one failed |
+| `claude.ts` | what identifies a Claude organization, for the guided setup |
 | `introspect.ts`, `metadata.ts`, `config.ts`, `errors.ts`, `refusals.ts`, `admin-input.ts` | as named |
 
 Routes: `app/oauth/{token,vaultysid/challenge,introspect,session}` and `app/.well-known/`. Console:
-Integrations → Tokens.
+Integrations → Token issuers and Connected services (`?tab=tokens` still opens the first).
+
+- **The inspector must stay read-only and silent.** It calls `verifyAssertion`, `verifyAccessToken` and
+  `withdrawn`, never a copy of their rules, spends no grant and admits no agent. A pasted token may still be
+  usable: never log it, audit it or put it in a URL.
+- **The Actor page opens with three lines** (`lib/actor-identity.ts`): issued by, key proven, allowed to.
+  They use `effectiveCertificates`, so they say what a token would carry and not what the ledger row says.
 
 - **The order of checks in `exchange.ts` matters.** A grant is spent only once its holder is proven, so a
   thief cannot use it up, and before anything is created, so a replay creates nothing.
@@ -966,6 +974,11 @@ Integrations → Tokens.
   refuses them.
 - Admin changes other than trusting or removing a platform are audited as `tokens.config_updated`, which is
   not in the webhook catalog.
+
+- **Turbopack (Next 16.3) can delete a null check.** When a function's every `return` is a call to an async
+  function of the same module (`return run();`), it takes the awaited result as always truthy and drops the
+  `if (!result)` branch, in the production build only: tests and `tsx` pass. Write `return await run();`, and
+  try a new refusal path against a real build.
 
 Limits: VaultysID sessions are in memory, so an agent must finish an exchange on the instance it started it
 on, and there is no per-client rate limit, only a cap on open sessions. Put one in the reverse proxy.

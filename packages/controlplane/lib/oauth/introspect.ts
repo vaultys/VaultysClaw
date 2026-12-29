@@ -1,7 +1,11 @@
 /** Token introspection (RFC 7662): the live answer an offline token cannot give. */
 import { createHash, randomBytes, timingSafeEqual } from "crypto";
 import type { TokenAudience } from "@prisma/client";
-import { verifyAccessToken, WagError } from "@vaultysclaw/wag";
+import {
+  verifyAccessToken,
+  WagError,
+  type AccessToken,
+} from "@vaultysclaw/wag";
 import {
   ActorDAO,
   CustomCapabilityDAO,
@@ -70,16 +74,39 @@ export async function introspect(
     throw err;
   }
 
+  if (await withdrawn(verified)) return inactive;
+
+  const claims = JSON.parse(
+    Buffer.from(token.split(".")[1], "base64url").toString("utf8")
+  );
+  return { ...claims, active: true, token_type: tokenType(verified) };
+}
+
+export const tokenType = ({
+  confirmation,
+}: Pick<AccessToken, "confirmation">): "DPoP" | "VaultysID" | "Bearer" =>
+  confirmation?.jkt ? "DPoP" : confirmation?.vid ? "VaultysID" : "Bearer";
+
+/** Why a genuine, unexpired token no longer holds, or null if it does. */
+export type Withdrawal =
+  | "unknown_agent"
+  | "platform_not_accepted"
+  | "workload_unmapped"
+  | "right_withdrawn";
+
+export async function withdrawn(
+  verified: AccessToken
+): Promise<Withdrawal | null> {
   const actor = await ActorDAO.findByDid(verified.subject);
-  if (!actor) return inactive;
+  if (!actor) return "unknown_agent";
   if (actor.kind === "external") {
-    if (!(await isPlatformAccepted(actor.did))) return inactive;
+    if (!(await isPlatformAccepted(actor.did))) return "platform_not_accepted";
   } else if (
     // One of ours without a proof: it came in through a workload mapping, which may be gone.
     verified.assurance === "vouched" &&
     !(await WorkloadIdentityDAO.isMapped(actor.did))
   ) {
-    return inactive;
+    return "workload_unmapped";
   }
   const live = new Map(
     (await effectiveCertificates(actor, Date.now())).map((c) => [c.id, c])
@@ -96,15 +123,5 @@ export async function introspect(
       )
     );
   });
-  if (!holds) return inactive;
-
-  const claims = JSON.parse(
-    Buffer.from(token.split(".")[1], "base64url").toString("utf8")
-  );
-  const type = verified.confirmation?.jkt
-    ? "DPoP"
-    : verified.confirmation?.vid
-      ? "VaultysID"
-      : "Bearer";
-  return { ...claims, active: true, token_type: type };
+  return holds ? null : "right_withdrawn";
 }

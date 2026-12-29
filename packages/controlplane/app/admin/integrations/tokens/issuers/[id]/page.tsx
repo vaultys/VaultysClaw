@@ -34,7 +34,7 @@ export default async function IssuerPage({
       <PageChrome
         toolbar={{ title: row.name, description: row.issuer }}
         breadcrumbs={[
-          { label: "Integrations", href: "/admin/integrations?tab=tokens" },
+          { label: "Integrations", href: "/admin/integrations?tab=issuers" },
           { label: row.name },
         ]}
       />

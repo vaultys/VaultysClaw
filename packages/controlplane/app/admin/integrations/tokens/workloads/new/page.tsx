@@ -16,7 +16,7 @@ export default async function NewWorkloadPage() {
   try {
     audience = getOAuthConfig().issuer;
   } catch {
-    // The Tokens tab says tokens are off.
+    // The Token issuers tab says tokens are off.
   }
   return (
     <div className="max-w-2xl space-y-4 p-6">
@@ -26,7 +26,7 @@ export default async function NewWorkloadPage() {
           description: "Let it obtain tokens as one of your agents",
         }}
         breadcrumbs={[
-          { label: "Integrations", href: "/admin/integrations?tab=tokens" },
+          { label: "Integrations", href: "/admin/integrations?tab=issuers" },
           { label: "Map a workload" },
         ]}
       />

@@ -56,7 +56,7 @@ export async function reportRefusal(refusal: {
     eventType: "token.refused",
     payload: {
       ...tokenRefusedPayload(refusal),
-      adminUrl: buildAdminUrl("/admin/integrations?tab=tokens"),
+      adminUrl: buildAdminUrl("/admin/integrations?tab=issuers"),
     },
     targetType: "token",
     targetId: refusal.subject,

@@ -7,6 +7,7 @@ import {
   readIssuerSettings,
   readWorkload,
 } from "@/lib/oauth/admin-input";
+import { CLAUDE_ISSUER_PREFIX, claudeIdentity } from "@/lib/oauth/claude";
 import { getOAuthConfig } from "@/lib/oauth/config";
 import { OAuthError } from "@/lib/oauth/errors";
 import { readForm, readJsonObject } from "@/lib/oauth/http";
@@ -27,6 +28,37 @@ const form = (values: Record<string, string | string[]>) => {
     for (const one of [v].flat()) f.append(k, one);
   return f;
 };
+
+describe("a Claude organization", () => {
+  const issuer = `${CLAUDE_ISSUER_PREFIX}iss_abc123`;
+
+  it("is told apart by the id in its issuer URL, or by one workspace", () => {
+    expect(claudeIdentity(` ${issuer} `, "")).toEqual({
+      issuer,
+      tenantClaimName: "tenant",
+      tenantClaimValue: "iss_abc123",
+    });
+    expect(claudeIdentity(issuer, "wrkspc_01Jw")).toEqual({
+      issuer,
+      tenantClaimName: "workspace",
+      tenantClaimValue: "wrkspc_01Jw",
+    });
+  });
+
+  it.each([
+    "",
+    CLAUDE_ISSUER_PREFIX,
+    `${issuer}/`,
+    `${issuer}/x`,
+    "https://identity.anthropic.com.evil.example/issuers/iss_a",
+    "http://identity.anthropic.com/issuers/iss_a",
+  ])("is refused: %s", (url) =>
+    expect(() => claudeIdentity(url, "")).toThrow(/issuer URL/)
+  );
+
+  it("is refused with something else than a workspace ID", () =>
+    expect(() => claudeIdentity(issuer, "Production")).toThrow(/wrkspc_/));
+});
 
 describe("our issuer URL", () => {
   it("is APP_URL, then NEXTAUTH_URL, without a trailing slash", () => {

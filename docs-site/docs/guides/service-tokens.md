@@ -8,7 +8,8 @@ description: Protect an API or an MCP server with VaultysClaw tokens, call one f
 
 An agent calls your API with a short-lived access token. The control plane issues
 it, and it carries what the agent's certificates allow. Standard OAuth tools can
-read it (RFC 9068). Configured under **Integrations → Tokens**.
+read it (RFC 9068). Configured under **Integrations → Token issuers** and **Connected
+services**.
 
 The control plane needs a public `https` URL. See [Deployment](./deployment.md).
 
@@ -93,15 +94,27 @@ redirects are not followed.
 
 For a service protected by **another** authorization server that accepts Workload
 Authorization Grants, register that server's issuer URL under **Integrations →
-Tokens**, and add `authorizationServer: "https://auth.partner.example"` to the
+Connected services**, and add `authorizationServer: "https://auth.partner.example"` to the
 request.
+
+## Accept Claude's agents
+
+Claude Managed Agents can present a Workload Authorization Grant to your MCP server's
+authorization server. **Integrations → Token issuers → Connect Claude** gives the
+values to enter on each side: your server's metadata, the credential to create in
+Claude, and the issuer URL Claude answers with. Your control plane must be reachable at
+a public `https` address.
+
+Each agent then appears in your directory with the permissions you chose. It has not
+proved a VaultysID, so permissions reserved for proven identities stay out of its
+tokens.
 
 ## Kubernetes, GitHub Actions and other workloads
 
 These already receive a signed token from their own system. They can exchange it
 instead of holding a VaultysID.
 
-1. **Integrations → Tokens → Map a workload.** Enter the token's exact issuer and
+1. **Integrations → Token issuers → Map a workload.** Enter the token's exact issuer and
    subject. It may stand for a new agent or an existing one.
 2. Grant that agent the permissions it needs.
 3. Have the system issue its token for the audience `https://claw.example.com`,
@@ -138,3 +151,9 @@ Whoever can run something under the mapped subject acts as the agent.
   issuer URL is not on the public internet, paste its public keys in the mapping,
   and update them when they change.
   :::
+
+## Find out why a token is refused
+
+**Integrations → Connected services → Inspect a token.** Paste an access token or a
+grant: each check is shown as passed or failed, with the reason. The token is not kept,
+and inspecting a grant does not use it up.

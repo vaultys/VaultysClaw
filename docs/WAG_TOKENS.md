@@ -327,6 +327,12 @@ library accepts that only for a loopback host and only with an explicit option, 
 **Keys** are stored encrypted (`lib/vault.ts`). A new key is published ten minutes before it is used, and
 the old one for an hour after. After a leak, an admin replaces all keys at once.
 
+**In the console.** *Integrations → Token issuers* holds trusted platforms, with a guided setup for Claude,
+workload mappings and our signing keys. *Connected services* holds audiences and the last tokens issued. The
+token inspector runs the same checks on a pasted token and shows each result, including what the endpoints
+hide from callers, such as a paused platform. An Actor's page starts with who issued it, whether it proved a
+key and what it may do; its certificates list the tokens made from them.
+
 ## 9. Code layout
 
 | Where | What |

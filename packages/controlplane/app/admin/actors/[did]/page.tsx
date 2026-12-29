@@ -9,12 +9,15 @@ import {
   WorkspaceDAO,
   CustomCapabilityDAO,
   AuditLogDAO,
+  TokenRecordDAO,
 } from "@/db";
 import { isCustomCapability } from "@vaultysclaw/policy";
 import PageChrome from "@/components/layout/PageChrome";
 import { ActorKindBadge } from "@/components/ActorKindBadge";
 import { Badge, statusTone } from "@/components/ui/Badge";
 import ActorSearchSelect from "@/components/ActorSearchSelect";
+import ActorIdentitySummary from "@/components/ActorIdentitySummary";
+import IssuedTokens from "@/components/IssuedTokens";
 import AuditLogPanel from "@/components/AuditLogPanel";
 import ProxyConfigPanel from "@/components/proxy/ProxyConfigPanel";
 import HarnessConfigPanel from "@/components/harness/HarnessConfigPanel";
@@ -118,6 +121,7 @@ export default async function ActorDetailPage({
     targetedAuditEntries,
     performedAuditEntries,
     egoGraph,
+    tokens,
   ] = await Promise.all([
     CapabilityCertificateDAO.list({ agentDid: did }),
     WorkspaceDAO.list(),
@@ -132,6 +136,9 @@ export default async function ActorDetailPage({
     activeTab === "relationships"
       ? buildEgoGraph(did, { depth: egoDepth })
       : Promise.resolve(null),
+    activeTab === "access"
+      ? TokenRecordDAO.listIssued(20, { subject: did })
+      : Promise.resolve([]),
   ]);
 
   const activeCount = certs.filter((c) => c.status === "active").length;
@@ -201,6 +208,8 @@ export default async function ActorDetailPage({
           <ActorKindBadge kind={actor.kind} />
         </div>
       </div>
+
+      <ActorIdentitySummary actor={actor} />
 
       <div className="flex gap-1 overflow-x-auto border-b border-neutral-200/60">
         {TABS.map((tab) => (
@@ -618,6 +627,21 @@ export default async function ActorDetailPage({
               </tbody>
             </table>
           </div>
+        </section>
+      )}
+
+      {activeTab === "access" && (
+        <section className="space-y-3">
+          <div>
+            <h2 className="text-sm font-medium text-foreground">
+              Last tokens issued
+            </h2>
+            <p className="mt-0.5 text-xs leading-5 text-foreground-500">
+              Made from the certificates above. Kept for a day; the token itself
+              is never stored.
+            </p>
+          </div>
+          <IssuedTokens tokens={tokens} />
         </section>
       )}
 

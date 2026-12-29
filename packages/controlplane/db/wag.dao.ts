@@ -213,6 +213,13 @@ export class WorkloadIdentityDAO {
     return prisma.workloadIdentity.findUnique({ where: { id } });
   }
 
+  static listForActor(actorDid: string): Promise<WorkloadIdentity[]> {
+    return prisma.workloadIdentity.findMany({
+      where: { actorDid },
+      orderBy: { createdAt: "asc" },
+    });
+  }
+
   /** Whether any workload may still act as this Actor. */
   static async isMapped(actorDid: string): Promise<boolean> {
     return (
@@ -287,8 +294,25 @@ export class TokenRecordDAO {
     await prisma.issuedToken.create({ data });
   }
 
-  static listIssued(take: number): Promise<IssuedToken[]> {
-    return prisma.issuedToken.findMany({ orderBy: { issuedAt: "desc" }, take });
+  static async isSpent(id: string): Promise<boolean> {
+    return (await prisma.usedAssertion.findUnique({ where: { id } })) !== null;
+  }
+
+  /** Most recent first. `subject` uses the index: give it with `certId`, which has none. */
+  static listIssued(
+    take: number,
+    filter: { subject?: string; certId?: string } = {}
+  ): Promise<IssuedToken[]> {
+    return prisma.issuedToken.findMany({
+      where: {
+        subject: filter.subject,
+        ...(filter.certId
+          ? { certIds: { array_contains: [filter.certId] } }
+          : {}),
+      },
+      orderBy: { issuedAt: "desc" },
+      take,
+    });
   }
 
   static async purge(now: Date, keepIssuedMs: number): Promise<void> {

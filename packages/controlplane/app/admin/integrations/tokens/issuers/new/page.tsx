@@ -13,7 +13,7 @@ export default function NewIssuerPage() {
           description: "Let its agents obtain tokens here",
         }}
         breadcrumbs={[
-          { label: "Integrations", href: "/admin/integrations?tab=tokens" },
+          { label: "Integrations", href: "/admin/integrations?tab=issuers" },
           { label: "Trust a platform" },
         ]}
       />

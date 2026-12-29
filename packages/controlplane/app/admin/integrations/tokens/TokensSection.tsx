@@ -7,6 +7,7 @@ import {
   TrustedIssuerDAO,
   WorkloadIdentityDAO,
 } from "@/db";
+import IssuedTokens from "@/components/IssuedTokens";
 import { encodeDidParam } from "@/lib/actor-route";
 import { Badge } from "@/components/ui/Badge";
 import { tenantOf } from "@/lib/oauth/admission";
@@ -56,50 +57,52 @@ function Heading({
 const when = (date: Date) =>
   `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 
-/** Tokens (docs/WAG_TOKENS.md): who may bring agents, where tokens may go, and the keys that sign them. */
-export default async function TokensSection() {
-  const [issuers, workloads, services, keys, issued, trust] = await Promise.all(
-    [
-      TrustedIssuerDAO.list(),
-      WorkloadIdentityDAO.list(),
-      TokenAudienceDAO.list(),
-      SigningKeyDAO.list(),
-      TokenRecordDAO.listIssued(10),
-      getOrgTrustDefaults(),
-    ]
+function ownIssuer(): string | null {
+  try {
+    return getOAuthConfig().issuer;
+  } catch {
+    return null;
+  }
+}
+
+/** Where agents go for a token, or why they cannot. */
+function Status({ issuer }: { issuer: string | null }) {
+  return issuer ? (
+    <p className="text-sm text-foreground-600">
+      Agents exchange a signed grant for a short-lived access token at{" "}
+      <code>{issuer}/oauth/token</code>.
+    </p>
+  ) : (
+    <div className="rounded-lg border border-warning-200 bg-warning-50 px-4 py-3 text-sm text-foreground-700">
+      Tokens are off: <code>APP_URL</code> must be this server&rsquo;s public{" "}
+      <code>https</code> address, without a path.
+    </div>
   );
+}
+
+/** Who may vouch for an agent here (docs/WAG_TOKENS.md §7), and the keys we vouch for ours with. */
+export async function TokenIssuersSection() {
+  const [issuers, workloads, keys] = await Promise.all([
+    TrustedIssuerDAO.list(),
+    WorkloadIdentityDAO.list(),
+    SigningKeyDAO.list(),
+  ]);
   const agents = await Promise.all(
     issuers.map((i) => ExternalIdentityDAO.count(i.issuer, tenantOf(i)))
   );
   const roles = keyRoles(keys, Date.now());
-  let issuer: string | null = null;
-  try {
-    issuer = getOAuthConfig().issuer;
-  } catch {
-    // Said below.
-  }
 
   return (
     <div className="space-y-8">
-      {issuer ? (
-        <p className="text-sm text-foreground-600">
-          Agents exchange a signed grant for a short-lived access token at{" "}
-          <code>{issuer}/oauth/token</code>.
-        </p>
-      ) : (
-        <div className="rounded-lg border border-warning-200 bg-warning-50 px-4 py-3 text-sm text-foreground-700">
-          Tokens are off: <code>APP_URL</code> must be this server&rsquo;s
-          public <code>https</code> address, without a path.
-        </div>
-      )}
+      <Status issuer={ownIssuer()} />
 
       <section className="space-y-3">
         <Heading
           title="Trusted agent platforms"
           help="Platforms outside this organization whose agents may obtain tokens here. Your own agents need no entry."
           action={{
-            href: "/admin/integrations/tokens/issuers/new",
-            label: "Trust a platform",
+            href: "/admin/integrations/tokens/issuers/claude",
+            label: "Connect Claude",
           }}
         />
         <div className={CARD}>
@@ -219,6 +222,93 @@ export default async function TokensSection() {
 
       <section className="space-y-3">
         <Heading
+          title="Our signing keys"
+          help="A new key is published ten minutes before it is used, and the old one stays published for an hour after."
+        />
+        <ul className="divide-y divide-neutral-200/60 rounded-xl border border-neutral-200/60 bg-background-100 px-4 text-sm">
+          {roles.published.map((k) => (
+            <li
+              key={k.kid}
+              className="flex items-center justify-between gap-4 py-2.5"
+            >
+              <span className="truncate font-mono text-xs text-foreground-700">
+                {k.kid}
+              </span>
+              <Badge
+                tone={
+                  k === roles.current
+                    ? "positive"
+                    : roles.upcoming.includes(k)
+                      ? "attention"
+                      : "muted"
+                }
+              >
+                {k === roles.current
+                  ? "Signing"
+                  : roles.upcoming.includes(k)
+                    ? `From ${when(k.activeFrom)}`
+                    : "Old, still published"}
+              </Badge>
+            </li>
+          ))}
+          {keys.length === 0 && (
+            <li className="py-3 text-foreground-500">
+              None yet. One is created when the server starts.
+            </li>
+          )}
+        </ul>
+        <div className="flex flex-wrap items-start gap-4">
+          <ActionForm
+            action={rotateKeyAction}
+            submitLabel="Rotate key"
+            tone="quiet"
+          />
+          <details className="min-w-0 flex-1 rounded-lg border border-neutral-200/60 px-4 py-2 text-sm">
+            <summary className="cursor-pointer text-foreground-600">
+              A key leaked
+            </summary>
+            <div className="space-y-3 pb-2 pt-3">
+              <p className="text-xs leading-5 text-foreground-600">
+                Replaces every key at once. Services stop accepting current
+                tokens as soon as they reload our keys, within five minutes, and
+                agents must request new ones. A service that keeps its own copy
+                of our keys must be given the new ones.
+              </p>
+              <ActionForm
+                action={replaceKeysAction}
+                submitLabel="Replace all keys"
+                tone="danger"
+              >
+                <input
+                  name="confirm"
+                  aria-label="Confirmation"
+                  placeholder="Type replace to confirm"
+                  autoComplete="off"
+                  className={INPUT}
+                />
+              </ActionForm>
+            </div>
+          </details>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+/** Where tokens may be used (docs/WAG_TOKENS.md §6), and the last ones issued. */
+export async function ConnectedServicesSection() {
+  const [services, issued, trust] = await Promise.all([
+    TokenAudienceDAO.list(),
+    TokenRecordDAO.listIssued(10),
+    getOrgTrustDefaults(),
+  ]);
+
+  return (
+    <div className="space-y-8">
+      <Status issuer={ownIssuer()} />
+
+      <section className="space-y-3">
+        <Heading
           title="Services"
           help="Where tokens may be used. A token is valid for a single service."
         />
@@ -295,127 +385,14 @@ export default async function TokensSection() {
 
       <section className="space-y-3">
         <Heading
-          title="Signing keys"
-          help="A new key is published ten minutes before it is used, and the old one stays published for an hour after."
-        />
-        <ul className="divide-y divide-neutral-200/60 rounded-xl border border-neutral-200/60 bg-background-100 px-4 text-sm">
-          {roles.published.map((k) => (
-            <li
-              key={k.kid}
-              className="flex items-center justify-between gap-4 py-2.5"
-            >
-              <span className="truncate font-mono text-xs text-foreground-700">
-                {k.kid}
-              </span>
-              <Badge
-                tone={
-                  k === roles.current
-                    ? "positive"
-                    : roles.upcoming.includes(k)
-                      ? "attention"
-                      : "muted"
-                }
-              >
-                {k === roles.current
-                  ? "Signing"
-                  : roles.upcoming.includes(k)
-                    ? `From ${when(k.activeFrom)}`
-                    : "Old, still published"}
-              </Badge>
-            </li>
-          ))}
-          {keys.length === 0 && (
-            <li className="py-3 text-foreground-500">
-              None yet. One is created when the server starts.
-            </li>
-          )}
-        </ul>
-        <div className="flex flex-wrap items-start gap-4">
-          <ActionForm
-            action={rotateKeyAction}
-            submitLabel="Rotate key"
-            tone="quiet"
-          />
-          <details className="min-w-0 flex-1 rounded-lg border border-neutral-200/60 px-4 py-2 text-sm">
-            <summary className="cursor-pointer text-foreground-600">
-              A key leaked
-            </summary>
-            <div className="space-y-3 pb-2 pt-3">
-              <p className="text-xs leading-5 text-foreground-600">
-                Replaces every key at once. Services stop accepting current
-                tokens as soon as they reload our keys, within five minutes, and
-                agents must request new ones. A service that keeps its own copy
-                of our keys must be given the new ones.
-              </p>
-              <ActionForm
-                action={replaceKeysAction}
-                submitLabel="Replace all keys"
-                tone="danger"
-              >
-                <input
-                  name="confirm"
-                  aria-label="Confirmation"
-                  placeholder="Type replace to confirm"
-                  autoComplete="off"
-                  className={INPUT}
-                />
-              </ActionForm>
-            </div>
-          </details>
-        </div>
-      </section>
-
-      <section className="space-y-3">
-        <Heading
           title="Last tokens issued"
           help="Kept for a day. The token itself is never stored."
+          action={{
+            href: "/admin/integrations/tokens/inspect",
+            label: "Inspect a token",
+          }}
         />
-        <div className={CARD}>
-          <table className="w-full bg-background-100 text-sm">
-            <thead className={HEAD}>
-              <tr>
-                <th className="px-4 py-2 font-normal">Time</th>
-                <th className="px-4 py-2 font-normal">Agent or person</th>
-                <th className="px-4 py-2 font-normal">Service</th>
-                <th className="px-4 py-2 font-normal">Identity</th>
-              </tr>
-            </thead>
-            <tbody>
-              {issued.map((t) => (
-                <tr key={t.jti} className={ROW}>
-                  <td className="whitespace-nowrap px-4 py-2.5 text-xs tabular-nums text-foreground-500">
-                    {when(t.issuedAt)}
-                  </td>
-                  <td className="max-w-xs truncate px-4 py-2.5 font-mono text-xs text-foreground-700">
-                    {t.subject}
-                  </td>
-                  <td className="max-w-xs truncate px-4 py-2.5 font-mono text-xs text-foreground-500">
-                    {t.audience}
-                  </td>
-                  <td className="px-4 py-2.5">
-                    <Badge
-                      tone={t.assurance === "verified" ? "positive" : "neutral"}
-                    >
-                      {t.assurance === "verified"
-                        ? "Proven with VaultysID"
-                        : "Vouched for by its platform"}
-                    </Badge>
-                  </td>
-                </tr>
-              ))}
-              {issued.length === 0 && (
-                <tr>
-                  <td
-                    colSpan={4}
-                    className="px-4 py-6 text-center text-sm text-foreground-500"
-                  >
-                    None
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+        <IssuedTokens tokens={issued} showAgent />
       </section>
     </div>
   );

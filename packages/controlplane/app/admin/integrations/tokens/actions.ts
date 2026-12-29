@@ -22,7 +22,9 @@ import {
   readIssuerSettings,
   readWorkload,
 } from "@/lib/oauth/admin-input";
+import { claudeIdentity } from "@/lib/oauth/claude";
 import { getOAuthConfig } from "@/lib/oauth/config";
+import { inspectToken, type Inspection } from "@/lib/oauth/inspect";
 import { newIntrospectSecret } from "@/lib/oauth/introspect";
 import { discoverKeys, forgetIssuerKeys } from "@/lib/oauth/issuer-keys";
 import { replaceSigningKeys, rotateSigningKey } from "@/lib/oauth/signing-keys";
@@ -45,7 +47,8 @@ export type TokenActionState = {
   serviceId?: string;
 } | null;
 
-const TAB = "/admin/integrations?tab=tokens";
+const ISSUERS = "/admin/integrations?tab=issuers";
+const SERVICES = "/admin/integrations?tab=services";
 const issuerPage = (id: string) => `/admin/integrations/tokens/issuers/${id}`;
 
 const message = (err: unknown) =>
@@ -127,6 +130,41 @@ export async function trustIssuerAction(
   redirect(issuerPage(id));
 }
 
+/** Trust one Claude organization: the same as any platform, with what identifies it worked out from its URL. */
+export async function trustClaudeAction(
+  state: TokenActionState,
+  form: FormData
+): Promise<TokenActionState> {
+  await requireAdmin();
+  try {
+    const identity = claudeIdentity(
+      String(form.get("issuer") ?? ""),
+      String(form.get("claudeWorkspace") ?? "")
+    );
+    for (const [name, value] of Object.entries(identity)) form.set(name, value);
+  } catch (err) {
+    return { error: message(err) };
+  }
+  return trustIssuerAction(state, form);
+}
+
+export type InspectState = { error?: string; result?: Inspection } | null;
+
+/** Read-only. The token must not reach a log, the audit trail or a URL: it may still be usable. */
+export async function inspectTokenAction(
+  _: InspectState,
+  form: FormData
+): Promise<InspectState> {
+  await requireAdmin();
+  const token = String(form.get("token") ?? "");
+  if (!token.trim()) return { error: "Paste a token first" };
+  try {
+    return { result: await inspectToken(token) };
+  } catch (err) {
+    return { error: message(err) };
+  }
+}
+
 export async function updateIssuerAction(
   _: TokenActionState,
   form: FormData
@@ -171,7 +209,7 @@ export async function updateIssuerAction(
     return { error: message(err) };
   }
   revalidatePath("/admin/integrations");
-  redirect(TAB);
+  redirect(ISSUERS);
 }
 
 export async function removeIssuerAction(
@@ -191,14 +229,14 @@ export async function removeIssuerAction(
     payload: {
       ...trustedIssuerPayload(row),
       performedBy,
-      adminUrl: buildAdminUrl(TAB),
+      adminUrl: buildAdminUrl(ISSUERS),
     },
     performedBy,
     targetType: "trusted_issuer",
     targetId: row.id,
   });
   revalidatePath("/admin/integrations");
-  redirect(TAB);
+  redirect(ISSUERS);
 }
 
 /** Let a deleted agent in again, as a new one, with its platform's default capabilities. */
@@ -216,7 +254,7 @@ export async function mapWorkloadAction(
   form: FormData
 ): Promise<TokenActionState> {
   const performedBy = await requireAdmin();
-  let next = TAB;
+  let next = ISSUERS;
   try {
     const { issuer, subject, staticJwks, actorDid, newActorName } =
       readWorkload(form, ownConfig()?.issuer ?? null);
@@ -308,7 +346,7 @@ export async function addServiceAction(
   } catch (err) {
     return { error: message(err) };
   }
-  redirect(TAB);
+  redirect(SERVICES);
 }
 
 export async function removeServiceAction(form: FormData): Promise<void> {

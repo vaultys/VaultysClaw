@@ -1,12 +1,13 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, ShieldCheck, ShieldAlert, ShieldQuestion } from "lucide-react";
-import { CapabilityCertificateDAO, ActorDAO, CertStatusCheckDAO } from "@/db";
+import { CapabilityCertificateDAO, ActorDAO, CertStatusCheckDAO, TokenRecordDAO } from "@/db";
 import { encodeDidParam } from "@/lib/actor-route";
 import PageChrome from "@/components/layout/PageChrome";
 import CopyableBlock from "@/components/CopyableBlock";
 import { inspectCertificate, type DecodedToken } from "@/lib/cert-inspect";
 import type { CertScope, ResourceLimits } from "@vaultysclaw/policy";
+import IssuedTokens from "@/components/IssuedTokens";
 import { Badge, statusTone } from "@/components/ui/Badge";
 
 function JsonBlock({ value }: { value: unknown }) {
@@ -72,9 +73,10 @@ export default async function CertificateDetailPage({
   const cert = await CapabilityCertificateDAO.findById(id);
   if (!cert) notFound();
 
-  const [actor, statusChecks] = await Promise.all([
+  const [actor, statusChecks, tokens] = await Promise.all([
     ActorDAO.findByDid(cert.agentDid),
     CertStatusCheckDAO.listForCert(cert.id),
+    TokenRecordDAO.listIssued(20, { subject: cert.agentDid, certId: cert.id }),
   ]);
   const inspected = await inspectCertificate(
     cert.certFormat as "packcert" | "challenger",
@@ -258,6 +260,20 @@ export default async function CertificateDetailPage({
           sides&apos; signatures natively.
         </p>
       )}
+
+      <section className="space-y-3">
+        <div>
+          <h2 className="text-sm font-medium text-foreground">
+            Tokens issued from this certificate
+          </h2>
+          <p className="mt-1 text-xs leading-5 text-foreground-500">
+            Once it is revoked no new one is issued. Those already issued stop at once in services
+            that check with us, and at their expiry elsewhere. Kept for a day; the token itself is
+            never stored.
+          </p>
+        </div>
+        <IssuedTokens tokens={tokens} />
+      </section>
 
       <section className="space-y-3">
         <div>

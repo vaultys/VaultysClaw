@@ -16,7 +16,10 @@ import { toggleSsoConnectionAction } from "./identity/actions";
 import ServiceTypeBadges from "./channels/ServiceTypeBadges";
 import HealthPanel from "./channels/HealthPanel";
 import LiteLLMPanel from "./models/LiteLLMPanel";
-import TokensSection from "./tokens/TokensSection";
+import {
+  ConnectedServicesSection,
+  TokenIssuersSection,
+} from "./tokens/TokensSection";
 
 const TABS = [
   { id: "webhooks", label: "Webhooks" },
@@ -24,7 +27,8 @@ const TABS = [
   { id: "models", label: "Models" },
   { id: "identity", label: "Identity" },
   { id: "capabilities", label: "Capabilities" },
-  { id: "tokens", label: "Tokens" },
+  { id: "issuers", label: "Token issuers" },
+  { id: "services", label: "Connected services" },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
@@ -93,8 +97,14 @@ const TAB_CHROME: Record<
     newHref: "/admin/integrations/capabilities/new",
     newId: "new-capability",
   },
-  tokens: {
-    count: () => "Short-lived access tokens for agents",
+  issuers: {
+    count: () => "Who may bring agents here",
+    newLabel: "Trust a platform",
+    newHref: "/admin/integrations/tokens/issuers/new",
+    newId: "new-token-issuer",
+  },
+  services: {
+    count: () => "Where agents may use their tokens",
     newLabel: "Add service",
     newHref: "/admin/integrations/tokens/services/new",
     newId: "new-token-service",
@@ -121,7 +131,9 @@ export default async function IntegrationsPage({
 }: {
   searchParams: Promise<{ tab?: string }>;
 }) {
-  const { tab: tabParam } = await searchParams;
+  const { tab } = await searchParams;
+  // One tab before it was split in two; existing links still use it.
+  const tabParam = tab === "tokens" ? "issuers" : tab;
   const activeTab: TabId = TABS.some((t) => t.id === tabParam) ? (tabParam as TabId) : "webhooks";
 
   const [webhooks, channels, models, connections, capabilities] = await Promise.all([
@@ -170,7 +182,8 @@ export default async function IntegrationsPage({
       {activeTab === "models" && <ModelsSection models={models} />}
       {activeTab === "identity" && <IdentitySection connections={connections} />}
       {activeTab === "capabilities" && <CapabilitiesSection capabilities={capabilities} />}
-      {activeTab === "tokens" && <TokensSection />}
+      {activeTab === "issuers" && <TokenIssuersSection />}
+      {activeTab === "services" && <ConnectedServicesSection />}
     </div>
   );
 }

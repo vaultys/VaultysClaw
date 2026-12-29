@@ -53,10 +53,11 @@ function claimedIssuer(assertion: string): string | null {
   }
 }
 
-async function verify(
+/** Check a grant's signature and claims against every issuer accepted here. Spends and creates nothing. */
+export async function verifyAssertion(
   assertion: string,
   config: OAuthConfig,
-  fetchJson?: JsonFetcher
+  { fetchJson, now }: { fetchJson?: JsonFetcher; now?: number } = {}
 ): Promise<{ claims: WagClaims; row: TrustedIssuer | null }> {
   const issuer = claimedIssuer(assertion);
   const audiences = [config.issuer, config.tokenEndpoint];
@@ -65,7 +66,8 @@ async function verify(
   if (issuer === config.issuer) {
     const registrations = [{ id: "self", issuer, keys: await getPublicKeys() }];
     return {
-      claims: (await verifyWag(assertion, { registrations, audiences })).claims,
+      claims: (await verifyWag(assertion, { registrations, audiences, now }))
+        .claims,
       row: null,
     };
   }
@@ -92,6 +94,7 @@ async function verify(
     const { registration, claims } = await verifyWag(assertion, {
       registrations,
       audiences,
+      now,
     });
     return { claims, row: rows.find((r) => r.id === registration.id)! };
   };
@@ -108,11 +111,20 @@ async function verify(
   }
 }
 
+/** Under which a grant is remembered as used. */
+export const assertionId = (
+  claims: Pick<WagClaims, "issuer" | "jti">,
+  row: TrustedIssuer | null
+): string =>
+  sha256Base64url(
+    JSON.stringify([claims.issuer, row ? tenantOf(row) : "", claims.jti])
+  );
+
 /**
  * One of our own agents, checked against its row rather than believed. A grant of ours names a VaultysID
  * unless it came from `token-exchange.ts`, and then the mapping behind it must still exist.
  */
-async function resolveOwnActor(claims: WagClaims): Promise<Actor> {
+export async function resolveOwnActor(claims: WagClaims): Promise<Actor> {
   const actor = await ActorDAO.findByDid(claims.subject);
   if (
     !actor ||
@@ -134,10 +146,12 @@ export async function exchangeWag(
   input: ExchangeInput,
   options: { fetchJson?: JsonFetcher } = {}
 ): Promise<TokenResponse> {
-  let verified: Awaited<ReturnType<typeof verify>> | null = null;
+  let verified: Awaited<ReturnType<typeof verifyAssertion>> | null = null;
   try {
     const config = getOAuthConfig();
-    verified = await verify(input.assertion, config, options.fetchJson);
+    verified = await verifyAssertion(input.assertion, config, {
+      fetchJson: options.fetchJson,
+    });
     const { claims, row } = verified;
     const { assurance, vid, jkt } = resolveAssurance({
       assertion: input.assertion,
@@ -151,9 +165,7 @@ export async function exchangeWag(
     // Spent only once the holder is proven, so a thief cannot use a grant up either. And before anything
     // is created, so a replay creates nothing.
     const spent = await TokenRecordDAO.spend(
-      sha256Base64url(
-        JSON.stringify([claims.issuer, row ? tenantOf(row) : "", claims.jti])
-      ),
+      assertionId(claims, row),
       new Date(claims.expiresAt * 1000 + 60_000)
     );
     if (!spent) {

@@ -23,6 +23,7 @@ import {
 } from "@vaultysclaw/wag";
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -62,6 +63,8 @@ describe.skipIf(!url)("tokens, with a database", async () => {
   const keys = await import("@/lib/oauth/signing-keys");
   const { issueWagFor } = await import("@/lib/oauth/issue");
   const { newIntrospectSecret } = await import("@/lib/oauth/introspect");
+  const { inspectToken } = await import("@/lib/oauth/inspect");
+  const { describeActorIdentity } = await import("@/lib/actor-identity");
   const { ControlPlaneWSServer } = await import("@/lib/ws-server");
   const token = (await import("@/app/oauth/token/route")).POST;
   const challenge = (await import("@/app/oauth/vaultysid/challenge/route"))
@@ -789,7 +792,9 @@ describe.skipIf(!url)("tokens, with a database", async () => {
       expect(
         (await swap(ciToken(), { actor_token: "x" })).body.error_description
       ).toMatch(/behalf/);
-      expect((await swap(ciToken(), { audience: "https://x.example" })).body.error).toBe("invalid_target");
+      expect(
+        (await swap(ciToken(), { audience: "https://x.example" })).body.error
+      ).toBe("invalid_target");
     });
 
     it("never receive a capability reserved for proven identities", async () => {
@@ -927,6 +932,197 @@ describe.skipIf(!url)("tokens, with a database", async () => {
       expect(await ask()).toBe(true);
       await db.TrustedIssuerDAO.update(row.id, { isActive: false });
       expect(await ask()).toBe(false);
+    });
+  });
+
+  describe("the inspector", () => {
+    const statuses = (r: Awaited<ReturnType<typeof inspectToken>>) =>
+      Object.fromEntries(r.checks.map((c) => [c.id, c.status]));
+    const failed = (r: Awaited<ReturnType<typeof inspectToken>>) =>
+      r.checks.filter((c) => c.status === "fail").map((c) => c.id);
+    async function tokenFor(a: Awaited<ReturnType<typeof agent>>) {
+      const { assertion } = await issueWagFor(a.did, {});
+      return (await exchange(assertion, (await prove(a.vid, assertion)).params))
+        .body.access_token as string;
+    }
+    afterEach(() => vi.useRealTimers());
+
+    it("passes a good access token, however it was pasted", async () => {
+      const a = await agent();
+      const r = await inspectToken(`\n VaultysID ${await tokenFor(a)} \n`);
+      expect(r).toMatchObject({
+        kind: "access_token",
+        valid: true,
+        actor: { did: a.did },
+        certificates: [{ id: a.cert.id }],
+      });
+      expect(statuses(r)).toEqual({
+        format: "pass",
+        issuer: "pass",
+        signature: "pass",
+        audience: "pass",
+        time: "pass",
+        contents: "pass",
+        agent: "pass",
+        rights: "pass",
+        holder: "note",
+      });
+    });
+
+    it("says an expired token is only expired, and still checks the rest", async () => {
+      const a = await agent();
+      const jwt = await tokenFor(a);
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 600_000 });
+      const r = await inspectToken(jwt);
+      expect(failed(r)).toEqual(["time"]);
+      expect(r.summary).toMatch(/Expired.*Nothing else/);
+      await db.CapabilityCertificateDAO.revoke(a.cert.id, "t", "t");
+      expect(failed(await inspectToken(jwt))).toEqual(["time", "rights"]);
+    });
+
+    it("points at what was withdrawn: the service, the right, or everything", async () => {
+      const a = await agent();
+      const jwt = await tokenFor(a);
+      await prisma.killSwitch.create({
+        data: {
+          id: "global",
+          scopeType: "global",
+          reason: "drill",
+          armedBy: "t",
+        },
+      });
+      invalidateKillSwitchCache();
+      const stopped = await inspectToken(jwt);
+      expect(failed(stopped)).toEqual(["rights"]);
+      expect(stopped.checks.find((c) => c.id === "rights")?.detail).toMatch(
+        /Kill switch.*drill/
+      );
+      await prisma.killSwitch.deleteMany();
+      invalidateKillSwitchCache();
+      await prisma.tokenAudience.deleteMany();
+      expect(failed(await inspectToken(jwt))).toEqual(["audience"]);
+    });
+
+    it("stops at an altered token, and believes nothing in it", async () => {
+      const a = await agent();
+      const [h, p, s] = (await tokenFor(a)).split(".");
+      const claims = JSON.parse(Buffer.from(p, "base64url").toString());
+      const altered = `${h}.${Buffer.from(JSON.stringify({ ...claims, sub: "x" })).toString("base64url")}.${s}`;
+      const r = await inspectToken(altered);
+      expect(failed(r)).toEqual(["signature"]);
+      expect(statuses(r).rights).toBe("skipped");
+      expect(r.actor).toBeNull();
+      expect(r.certificates).toEqual([]);
+    });
+
+    it("recognises what is not a token", async () => {
+      for (const junk of ["hello", "a.b.c", `${"x".repeat(40_000)}.a.b`])
+        expect(await inspectToken(junk)).toMatchObject({
+          kind: "unknown",
+          valid: false,
+        });
+    });
+
+    it("previews a platform's grant without spending it or admitting anyone", async () => {
+      await platform();
+      const wag = await foreignWag();
+      const r = await inspectToken(wag);
+      expect(r).toMatchObject({ kind: "grant", valid: true });
+      expect(statuses(r).agent).toBe("note");
+      expect(await prisma.actor.count()).toBe(0);
+      expect(await prisma.usedAssertion.count()).toBe(0);
+      expect((await exchange(wag)).status).toBe(200);
+      expect(failed(await inspectToken(wag))).toEqual(["unused"]);
+    });
+
+    it("tells an unknown issuer from a paused one, which the endpoint never does", async () => {
+      const issuerSays = async () =>
+        (await inspectToken(await foreignWag())).checks.find(
+          (c) => c.id === "issuer"
+        );
+      expect(await issuerSays()).toMatchObject({
+        status: "fail",
+        detail: expect.stringMatching(/not a trusted platform/),
+      });
+      const row = await platform();
+      await db.TrustedIssuerDAO.update(row.id, { isActive: false });
+      expect(await issuerSays()).toMatchObject({
+        status: "fail",
+        detail: "Acme is paused.",
+      });
+    });
+
+    it("leaves no trace of the token", async () => {
+      const jwt = await tokenFor(await agent());
+      const before = await prisma.auditLogEntry.count();
+      await inspectToken(jwt);
+      expect(await prisma.auditLogEntry.count()).toBe(before);
+    });
+  });
+
+  describe("the Actor page's three lines", () => {
+    const actorOf = async (did: string) => (await db.ActorDAO.findByDid(did))!;
+
+    it("describe one of ours", async () => {
+      const a = await agent();
+      expect(await describeActorIdentity(await actorOf(a.did))).toEqual({
+        issuedBy: { by: "us" },
+        keyProven: "on-record",
+        allowed: ["api_call", "file_read"].map((name) => ({
+          name,
+          limited: false,
+          withheld: false,
+        })),
+        blocked: null,
+      });
+      await db.CapabilityCertificateDAO.revoke(a.cert.id, "t", "t");
+      expect(
+        (await describeActorIdentity(await actorOf(a.did))).allowed
+      ).toEqual([]);
+    });
+
+    it("describe an outside agent, what its tokens leave out, and its platform's pause", async () => {
+      await db.CustomCapabilityDAO.create({
+        name: "acme:pay",
+        label: "Pay",
+        requiresVerified: true,
+        createdBy: "t",
+      });
+      const row = await platform({
+        defaultCapabilities: ["api_call", "acme:pay"],
+      });
+      const did = (
+        await check((await exchange(await foreignWag())).body.access_token)
+      ).subject;
+      const now = await describeActorIdentity(await actorOf(did));
+      expect(now).toMatchObject({
+        issuedBy: { by: "platform", name: "Acme", accepted: true },
+        keyProven: "no",
+        blocked: null,
+      });
+      expect(now.allowed.filter((c) => c.withheld).map((c) => c.name)).toEqual([
+        "acme:pay",
+      ]);
+      await db.TrustedIssuerDAO.update(row.id, { isActive: false });
+      expect((await describeActorIdentity(await actorOf(did))).blocked).toMatch(
+        /paused/
+      );
+    });
+
+    it("list tokens by Actor and by certificate", async () => {
+      const [a, b] = [await agent(), await agent()];
+      for (const x of [a, b]) {
+        const { assertion } = await issueWagFor(x.did, {});
+        await exchange(assertion, (await prove(x.vid, assertion)).params);
+      }
+      const list = db.TokenRecordDAO.listIssued;
+      expect(await list(9)).toHaveLength(2);
+      expect(
+        (await list(9, { subject: a.did, certId: a.cert.id })).map(
+          (t) => t.subject
+        )
+      ).toEqual([a.did]);
+      expect(await list(9, { subject: a.did, certId: b.cert.id })).toEqual([]);
     });
   });
 

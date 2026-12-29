@@ -13,7 +13,7 @@ export default function NewServicePage() {
           description: "Where tokens may be used",
         }}
         breadcrumbs={[
-          { label: "Integrations", href: "/admin/integrations?tab=tokens" },
+          { label: "Integrations", href: "/admin/integrations?tab=services" },
           { label: "Add a service" },
         ]}
       />

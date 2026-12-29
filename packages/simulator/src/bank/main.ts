@@ -1037,7 +1037,7 @@ function auditorState() {
     mistake: auditor.mistake,
     profile: AUDITOR.profile,
     actorUrl: auditor.actorDid ? actorUrl(auditor.actorDid) : null,
-    platformsUrl: `${consoleUrl}/admin/integrations?tab=tokens`,
+    platformsUrl: `${consoleUrl}/admin/integrations?tab=issuers`,
     calls: AUDITOR_CALLS.map((c) => ({ id: c.id, label: c.label, detail: c.detail, last: auditor.results[c.id] ?? null })),
     trace: auditor.lastTrace,
   };

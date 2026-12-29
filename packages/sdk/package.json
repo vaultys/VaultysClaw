@@ -28,7 +28,7 @@
     "example:agent": "tsx example/coding-agent/agent.ts"
   },
   "dependencies": {
-    "@vaultys/id": "3.0.0-beta6",
+    "@vaultys/id": "3.0.0-beta9.3",
     "@vaultysclaw/policy": "workspace:*",
     "@vaultysclaw/trust": "workspace:*",
     "ws": "^8.18.0"

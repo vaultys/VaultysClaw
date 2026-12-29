@@ -11,13 +11,18 @@ granted, and keeps that grant honest by re-checking it. Behaviour is ported from
 
 - **`actor-runtime.ts`** — connection lifecycle, the Challenger handshakes, and the certificate
   status loop (below).
-- **`handshake.ts`** — the two Challenger exchanges (`auth`, `certificate`). `contactId()` is where
+- **`handshake.ts`** — the Challenger exchanges (`auth`, `certificate`, and `wag` over HTTP). `contactId()` is where
   the control plane's own identity comes from.
 - **`cap-state.ts`** — persists the granted certificate, its capabilities, and the last verified
   status. Deliberately file-compatible with the Go SDK's `vconn/capstate.go`; new fields are
   optional for that reason.
 - **`capability-manifest.ts`** — the `capabilities.json` format (below).
 - **`protocol.ts`** — the message envelope and payload types.
+- **`token-source.ts`** — access tokens for calling services (below).
+- **`protect.ts`** — `TokenGuard`, for the service being called. Published as `@vaultysclaw/sdk/protect`:
+  it must not import the runtime, so that an API server loads neither `ws` nor a VaultysId.
+- **`authorization-server.ts`** — RFC 8414 discovery, and the one way both make their own requests:
+  bounded in time, never redirected, never cached.
 
 ## Certificate status: the staple loop
 
@@ -47,6 +52,18 @@ verified for the current certificate, and `controlPlaneIdentity()` the control p
 handshake. An Actor attaches the first to what it sends; a peer checks it with
 `verifyCertStatusResponseCert` against its own `controlPlaneIdentity()` and a TTL — no shared secret
 and no round trip (see `packages/simulator/src/ecw/mesh.ts`).
+
+## Tokens
+
+Design: `docs/WAG_TOKENS.md`. Usage: `docs-site/docs/guides/service-tokens.md`. `sdk-go/tokens` is the
+Go twin: change both.
+
+- `ActorRuntime` implements `GrantProvider`. A proof covers `authChallengeSent`, the bytes last sent on
+  **this** connection, so it is cleared on each connect.
+- `TokenSource` serves the current token while it renews, and never one past `usableUntil`, not even when a
+  renewal has just failed.
+- `TokenGuard` builds the URL of a DPoP proof from the configured resource, never from `Host`. A failure to
+  reach the control plane is a 503, never a pass.
 
 ## Kill switches
 
@@ -97,8 +114,8 @@ issues the certificate. See `docs/CUSTOM_CAPABILITIES.md`.
 ## Tests
 
 `__tests__/` — the status-loop decision logic and manifest parsing, both without a socket (neither
-depends on one). Run: `pnpm --filter @vaultysclaw/sdk test`.
+depends on one), and tokens against small HTTP and WebSocket servers. Run: `pnpm --filter @vaultysclaw/sdk test`.
 
-The vitest config aliases `@vaultysclaw/policy` and `@vaultysclaw/trust` to their **source**: those
+The vitest config aliases `@vaultysclaw/policy`, `trust` and `wag` to their **source**: those
 packages resolve `types` from `src/` but `import` from a gitignored `dist/`, so a runtime value
 import would otherwise hit stale or missing output while type-checking cleanly.

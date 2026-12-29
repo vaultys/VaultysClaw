@@ -19,6 +19,7 @@ go get github.com/vaultys/VaultysClaw/sdk-go
 | `authz` | `Resolve(action, certs, now)` — the permission decision, mirroring `@vaultysclaw/trust` |
 | `grant` | Offline verification of packcert capability grants against a pinned anchor |
 | `wag` | Offline verification of the control plane's access tokens, plus VaultysID and DPoP proofs, mirroring `@vaultysclaw/wag` |
+| `tokens` | Tokens for calling services (`Source`), and middleware to protect one (`Guard`): see [Service tokens](../docs-site/docs/guides/service-tokens.md) |
 | `rules` | Signed rule sets, for interception-point integrations |
 
 ## Minimal Actor

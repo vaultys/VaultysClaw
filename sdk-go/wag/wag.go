@@ -14,6 +14,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/vaultys/vaultysid/go/pkg/vaultysid"
@@ -95,6 +96,29 @@ func Thumbprint(id *vaultysid.VaultysID) (string, error) {
 		return "", refuse(UnsupportedIdentity, err.Error())
 	}
 	return hash64(public.ID()), nil
+}
+
+// ReadOwnGrant tells the holder of a grant which server it is for, and the
+// VaultysID thumbprint it is bound to ("" for none), which says whether that
+// server will ask for a proof. It checks nothing: only that server can.
+func ReadOwnGrant(assertion string) (audience, vid string, err error) {
+	if _, err = readHeader(assertion, "oauth-wag+jwt"); err != nil {
+		return "", "", err
+	}
+	raw, err := b64.DecodeString(strings.Split(assertion, ".")[1])
+	claims, ok := parseObject(raw)
+	if err != nil || !ok {
+		return "", "", refuse(Malformed, "payload is not a JSON object")
+	}
+	aud := claims["aud"]
+	if list, ok := asList(aud); ok && len(list) == 1 {
+		aud = list[0]
+	}
+	if audience, ok = asString(aud); !ok {
+		return "", "", refuse(MissingClaim, "missing claim: aud")
+	}
+	cnf, err := confirmation(claims)
+	return audience, cnf.VID, err
 }
 
 // proofBody mirrors VaultysIdProofBody in packages/wag/src/proof.ts.

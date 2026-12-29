@@ -2,6 +2,7 @@ import {
   GRANT_DETAIL_TYPE,
   JWT_BEARER_GRANT_TYPE,
   TOKEN_ALG,
+  TOKEN_EXCHANGE_GRANT_TYPE,
   WAG_GRANT_PROFILE,
 } from "@vaultysclaw/wag";
 import { ServerIdentityDAO } from "@/db";
@@ -20,7 +21,7 @@ export async function authorizationServerMetadata(): Promise<
     introspection_endpoint_auth_methods_supported: ["client_secret_basic"],
     // Required by the RFC. We have no authorization endpoint, hence no response type.
     response_types_supported: [],
-    grant_types_supported: [JWT_BEARER_GRANT_TYPE],
+    grant_types_supported: [JWT_BEARER_GRANT_TYPE, TOKEN_EXCHANGE_GRANT_TYPE],
     authorization_grant_profiles_supported: [WAG_GRANT_PROFILE],
     token_endpoint_auth_methods_supported: ["none"],
     authorization_details_types_supported: [GRANT_DETAIL_TYPE],

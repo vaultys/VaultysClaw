@@ -26,6 +26,7 @@ export const KIND_TOKEN: Record<string, string> = {
   proxy: "danger-500",
   harness: "danger-500",
   external: "secondary-400",
+  workload: "secondary-600",
 };
 const DEFAULT_KIND_TOKEN = "neutral-400";
 

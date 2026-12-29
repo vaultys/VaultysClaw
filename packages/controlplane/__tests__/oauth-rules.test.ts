@@ -5,6 +5,7 @@ import {
   readAudience,
   readIssuerIdentity,
   readIssuerSettings,
+  readWorkload,
 } from "@/lib/oauth/admin-input";
 import { getOAuthConfig } from "@/lib/oauth/config";
 import { OAuthError } from "@/lib/oauth/errors";
@@ -338,6 +339,28 @@ describe("admin forms", () => {
     expect(() =>
       readIssuerSettings(form({ ...base, staticJwks: "{" }), [])
     ).toThrow(/JSON/);
+  });
+
+  it("map an exact workload to one agent, existing or new", () => {
+    const read = (v: Record<string, string>) =>
+      readWorkload(
+        form({ issuer: "https://ci.example", subject: "repo:a/b:x", ...v }),
+        own.issuer
+      );
+    expect(read({ newActorName: "Job" })).toMatchObject({
+      actorDid: null,
+      newActorName: "Job",
+    });
+    expect(() => read({})).toThrow(/not both/);
+    expect(() => read({ newActorName: "Job", actorDid: "did:x" })).toThrow(
+      /not both/
+    );
+    expect(() => read({ newActorName: "J", subject: "repo:a/*" })).toThrow(
+      /exact/
+    );
+    expect(() => read({ newActorName: "J", issuer: own.issuer })).toThrow(
+      /our own/
+    );
   });
 
   it("check a service's URL", () => {

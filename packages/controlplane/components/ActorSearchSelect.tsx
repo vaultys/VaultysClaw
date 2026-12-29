@@ -90,6 +90,13 @@ export default function ActorSearchSelect({
     };
   }, [open]);
 
+  function choose(did: string) {
+    setValue(did);
+    onValueChange?.(did);
+    setOpen(false);
+    setQuery("");
+  }
+
   return (
     <div ref={rootRef} className="relative">
       <input type="hidden" name={name} value={value} />
@@ -139,6 +146,12 @@ export default function ActorSearchSelect({
                 type="search"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter") return;
+                  // Otherwise it submits the form around this field.
+                  event.preventDefault();
+                  if (query.trim() && filteredActors[0]) choose(filteredActors[0].did);
+                }}
                 placeholder={placeholder}
                 className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-foreground-400"
               />
@@ -181,12 +194,7 @@ export default function ActorSearchSelect({
                 <button
                   key={actor.did}
                   type="button"
-                  onClick={() => {
-                    setValue(actor.did);
-                    onValueChange?.(actor.did);
-                    setOpen(false);
-                    setQuery("");
-                  }}
+                  onClick={() => choose(actor.did)}
                   className="flex w-full items-start gap-3 px-3 py-2 text-left transition-colors hover:bg-background-200/60"
                   role="option"
                   aria-selected={selected}

@@ -80,6 +80,13 @@ export const ACTOR_KIND_META: Record<string, ActorKindMeta> = {
     category: "agent",
     enforces: false,
   },
+  // Known only by the token another system gives it, such as a Kubernetes service account or a CI job
+  // (docs/WAG_TOKENS.md §7.3). An admin creates it. It never connects here and has no VaultysID.
+  workload: {
+    label: "workload",
+    category: "agent",
+    enforces: false,
+  },
 };
 
 /** Falls back gracefully for a kind string not in the registry yet — open-ended by design
@@ -91,6 +98,9 @@ export function getActorKindMeta(kind: string): ActorKindMeta {
 export function categoryForKind(kind: string): ActorCategory {
   return getActorKindMeta(kind).category;
 }
+
+/** Kinds the control plane creates for Actors that hold no connection. */
+const NEVER_CONNECTS = new Set(["external", "workload"]);
 
 /**
  * The longest `kind` the registration handshake will accept.
@@ -119,13 +129,13 @@ export const MAX_KIND_LENGTH = 64;
  *    `admin_console_access` — for a human-kind Actor, and `AGENT_CAPABILITIES` (which has neither
  *    console right in it) for everything else.
  *
- * `external` is refused as well: it states that a trusted platform introduced the Actor, which a client
- * must not be able to claim for itself.
+ * `external` and `workload` are refused as well: they state how the control plane came to know the Actor,
+ * which a client must not be able to claim for itself.
  *
  * Unknown kinds stay allowed: `getActorKindMeta` categorises anything not in the registry as an
  * agent, so a kind added by a newer client than this control plane still registers.
  */
 export function isRegisterableKind(kind: string): boolean {
   if (!kind || kind.length > MAX_KIND_LENGTH) return false;
-  return categoryForKind(kind) !== "human" && kind !== "external";
+  return categoryForKind(kind) !== "human" && !NEVER_CONNECTS.has(kind);
 }

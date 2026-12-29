@@ -39,6 +39,9 @@ interface ProtocolMessage {
 | `cert_failed` | CP → Actor | Certificate exchange failed |
 | `cert_status_request` | Any → CP | Ask whether a certificate is still good |
 | `cert_status_response` | CP → Any | Signed status answer |
+| `wag_request` / `wag_issued` | Actor → CP → Actor | A Workload Authorization Grant naming this Actor. See [Service tokens](../guides/service-tokens.md) |
+| `access_token_request` / `access_token_issued` | Actor → CP → Actor | A grant and its proof, exchanged for an access token |
+| `token_failed` | CP → Actor | Why either was refused. Like the answers, it names its request in `inReplyTo` |
 | `actor_config` | CP → Actor | Kind-specific configuration push |
 | `kill_switch` | CP → Actor | An emergency [kill switch](/docs/guides/kill-switch) covering this Actor was armed — pushed just before the socket is closed |
 | `sensor_telemetry` | Actor → CP | Sensor workload observations |

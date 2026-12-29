@@ -38,6 +38,22 @@ export function Field({
   );
 }
 
+/** An issuer's keys, entered by hand. */
+export function KeysField({ value, help }: { value?: unknown; help: string }) {
+  return (
+    <Field id="staticJwks" label="Public keys" optional help={help}>
+      <textarea
+        id="staticJwks"
+        name="staticJwks"
+        rows={3}
+        placeholder='{"keys":[…]}'
+        defaultValue={value ? JSON.stringify(value, null, 2) : ""}
+        className={`${INPUT} font-mono text-xs`}
+      />
+    </Field>
+  );
+}
+
 /** The part of a trusted platform that can be changed later. */
 export async function IssuerSettingsFields({ row }: { row?: TrustedIssuer }) {
   const [capabilities, reserved, workspaces] = await Promise.all([
@@ -120,23 +136,10 @@ export async function IssuerSettingsFields({ row }: { row?: TrustedIssuer }) {
         </select>
       </Field>
 
-      <Field
-        id="staticJwks"
-        label="Public keys"
-        optional
+      <KeysField
+        value={row?.staticJwks}
         help="A JWK Set. Leave empty to read the keys the platform publishes, and to follow it when it changes them."
-      >
-        <textarea
-          id="staticJwks"
-          name="staticJwks"
-          rows={3}
-          placeholder='{"keys":[…]}'
-          defaultValue={
-            row?.staticJwks ? JSON.stringify(row.staticJwks, null, 2) : ""
-          }
-          className={`${INPUT} font-mono text-xs`}
-        />
-      </Field>
+      />
     </>
   );
 }

@@ -22,6 +22,7 @@ export const TYPE_COLOR: Record<string, string> = {
   // Red: the one kind here that refuses traffic rather than only reporting it.
   proxy: "#ef4444",
   external: "#8b5cf6",
+  workload: "#14b8a6",
 };
 const DEFAULT_COLOR = "#94a3b8";
 export function typeColor(type: string): string {
@@ -36,6 +37,7 @@ export const TYPE_ONLINE_COLOR: Record<string, string> = {
   device: "#facc15",
   proxy: "#f87171",
   external: "#a78bfa",
+  workload: "#2dd4bf",
 };
 const DEFAULT_ONLINE_COLOR = "#cbd5e1";
 export function typeOnlineColor(type: string): string {
@@ -44,7 +46,7 @@ export function typeOnlineColor(type: string): string {
 
 /** Kinds in priority order, used for dominant-type and legend ordering — falls back to whatever
  *  other kind strings actually show up (docs §4.3: kinds are open-ended) after these known ones. */
-export const MARKER_TYPES = ["openclaw", "human", "sensor", "mcp", "device", "proxy", "external"] as const;
+export const MARKER_TYPES = ["openclaw", "human", "sensor", "mcp", "device", "proxy", "external", "workload"] as const;
 
 export interface MapCluster {
   id: string;

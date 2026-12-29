@@ -9,6 +9,11 @@ export const WAG_GRANT_PROFILE = "urn:ietf:params:oauth:grant-profile:wag";
 export const WAG_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:wag";
 export const JWT_BEARER_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 
+/** RFC 8693, where another issuer's workload token becomes a WAG. */
+export const TOKEN_EXCHANGE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:token-exchange";
+export const JWT_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:jwt";
+export const ID_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:id_token";
+
 /** `authorization_details` type carrying one ledger certificate. */
 export const GRANT_DETAIL_TYPE = "vaultysclaw_grant";
 
@@ -25,6 +30,8 @@ export const TOKEN_ALG = "ES256";
 export const MAX_WAG_LIFETIME = 45;
 /** Longest life of a WAG we accept. The draft's own example uses 300. */
 export const MAX_ACCEPTED_WAG_LIFETIME = 600;
+/** Longest life of a workload token we accept. Kubernetes issues them for an hour, and up to a day. */
+export const MAX_WORKLOAD_TOKEN_LIFETIME = 24 * 60 * 60;
 /** Longest life of an access token, in seconds. */
 export const MAX_ACCESS_TOKEN_LIFETIME = 300;
 /** Tolerated clock difference with another party, in seconds. */

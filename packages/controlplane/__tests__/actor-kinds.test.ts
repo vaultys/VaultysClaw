@@ -21,13 +21,14 @@ describe("isRegisterableKind", () => {
     expect(isRegisterableKind("human")).toBe(false);
   });
 
-  it("refuses external: only a trusted platform's grant creates one", () => {
+  it("refuses the kinds only the control plane creates", () => {
     expect(isRegisterableKind("external")).toBe(false);
+    expect(isRegisterableKind("workload")).toBe(false);
   });
 
   it("accepts every other non-human kind in the registry", () => {
     for (const [kind, meta] of Object.entries(ACTOR_KIND_META)) {
-      if (meta.category === "human" || kind === "external") continue;
+      if (meta.category === "human" || ["external", "workload"].includes(kind)) continue;
       expect(isRegisterableKind(kind), kind).toBe(true);
     }
   });

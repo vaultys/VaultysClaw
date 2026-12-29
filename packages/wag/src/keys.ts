@@ -53,6 +53,9 @@ function sameTyp(actual: unknown, expected: string): boolean {
   return normalised === expected || normalised === `application/${expected}`;
 }
 
+/** For `readHeader`: a JWT that states no particular kind. Kubernetes omits `typ`, others send "JWT". */
+export const PLAIN_JWT = "jwt";
+
 /** Internal: read the header, refusing the wrong kind of token before any cryptography. */
 export function readHeader(token: string, typ: string): { alg: string; kid?: string; jwk?: JWK } {
   let header: ReturnType<typeof decodeProtectedHeader>;
@@ -61,7 +64,7 @@ export function readHeader(token: string, typ: string): { alg: string; kid?: str
   } catch {
     throw new WagError("malformed", "Not a compact JWS");
   }
-  if (!sameTyp(header.typ, typ)) throw new WagError("wrong_type", `Expected a ${typ} token`);
+  if (!sameTyp(header.typ, typ) && !(typ === PLAIN_JWT && header.typ === undefined)) throw new WagError("wrong_type", `Expected a ${typ} token`);
   if (typeof header.alg !== "string" || !ALGORITHMS.has(header.alg)) {
     throw new WagError("unsupported_algorithm", `Algorithm not accepted: ${String(header.alg)}`);
   }

@@ -4,6 +4,7 @@ export * from "./issuer";
 export * from "./keys";
 export * from "./vid";
 export * from "./grant";
+export * from "./workload";
 export * from "./proof";
 export * from "./ledger";
 export * from "./access-token";

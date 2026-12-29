@@ -5,7 +5,9 @@ import {
   TokenAudienceDAO,
   TokenRecordDAO,
   TrustedIssuerDAO,
+  WorkloadIdentityDAO,
 } from "@/db";
+import { encodeDidParam } from "@/lib/actor-route";
 import { Badge } from "@/components/ui/Badge";
 import { tenantOf } from "@/lib/oauth/admission";
 import { getOAuthConfig } from "@/lib/oauth/config";
@@ -16,6 +18,7 @@ import {
   removeServiceAction,
   replaceKeysAction,
   rotateKeyAction,
+  unmapWorkloadAction,
 } from "./actions";
 import { INPUT } from "./fields";
 
@@ -55,13 +58,16 @@ const when = (date: Date) =>
 
 /** Tokens (docs/WAG_TOKENS.md): who may bring agents, where tokens may go, and the keys that sign them. */
 export default async function TokensSection() {
-  const [issuers, services, keys, issued, trust] = await Promise.all([
-    TrustedIssuerDAO.list(),
-    TokenAudienceDAO.list(),
-    SigningKeyDAO.list(),
-    TokenRecordDAO.listIssued(10),
-    getOrgTrustDefaults(),
-  ]);
+  const [issuers, workloads, services, keys, issued, trust] = await Promise.all(
+    [
+      TrustedIssuerDAO.list(),
+      WorkloadIdentityDAO.list(),
+      TokenAudienceDAO.list(),
+      SigningKeyDAO.list(),
+      TokenRecordDAO.listIssued(10),
+      getOrgTrustDefaults(),
+    ]
+  );
   const agents = await Promise.all(
     issuers.map((i) => ExternalIdentityDAO.count(i.issuer, tenantOf(i)))
   );
@@ -138,6 +144,71 @@ export default async function TokensSection() {
                     className="px-4 py-6 text-center text-sm text-foreground-500"
                   >
                     None. Only your own agents can obtain tokens.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="space-y-3">
+        <Heading
+          title="Workloads"
+          help="Kubernetes service accounts, CI jobs and others that already receive a token from their own system. Each one stands for one of your agents."
+          action={{
+            href: "/admin/integrations/tokens/workloads/new",
+            label: "Map a workload",
+          }}
+        />
+        <div className={CARD}>
+          <table className="w-full bg-background-100 text-sm">
+            <thead className={HEAD}>
+              <tr>
+                <th className="px-4 py-2 font-normal">Workload</th>
+                <th className="px-4 py-2 font-normal">Acts as</th>
+                <th className="px-4 py-2 font-normal">Last used</th>
+                <th className="px-4 py-2 font-normal" />
+              </tr>
+            </thead>
+            <tbody>
+              {workloads.map((w) => (
+                <tr key={w.id} className={ROW}>
+                  <td className="break-all px-4 py-2.5 font-mono text-xs text-foreground-700">
+                    {w.subject}
+                    <div className="text-foreground-500">{w.issuer}</div>
+                  </td>
+                  <td className="px-4 py-2.5">
+                    <Link
+                      href={`/admin/actors/${encodeDidParam(w.actorDid)}`}
+                      className="text-foreground hover:text-primary-700 hover:underline"
+                    >
+                      {w.actor.name}
+                    </Link>
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-2.5 text-xs tabular-nums text-foreground-500">
+                    {w.lastUsedAt ? when(w.lastUsedAt) : "Never"}
+                  </td>
+                  <td className="px-4 py-2.5 text-right">
+                    <form action={unmapWorkloadAction}>
+                      <input type="hidden" name="id" value={w.id} />
+                      <button
+                        type="submit"
+                        className={`${LINK_BUTTON} text-danger-700`}
+                      >
+                        Remove
+                      </button>
+                    </form>
+                  </td>
+                </tr>
+              ))}
+              {workloads.length === 0 && (
+                <tr>
+                  <td
+                    colSpan={4}
+                    className="px-4 py-6 text-center text-sm text-foreground-500"
+                  >
+                    None. Agents that connect to this server need no entry.
                   </td>
                 </tr>
               )}

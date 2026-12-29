@@ -141,6 +141,11 @@ type ClientConn struct {
 	capMu        sync.Mutex
 	capabilities map[string]bool
 
+	// tokMu guards session: the live connection as far as token requests are
+	// concerned, nil while there is none (see tokens.go).
+	tokMu   sync.Mutex
+	session *tokenSession
+
 	// writeMu serializes writes to the active connection: sendLoop's ticker-driven telemetry
 	// flushes and its background reader's cert-round replies both write to the same *websocket.Conn,
 	// and gorilla/websocket allows at most one concurrent writer.
@@ -311,6 +316,7 @@ func (c *ClientConn) connectAndServe(ctx context.Context) (everConnected bool, e
 	if err != nil {
 		return false, err
 	}
+	lastRound := initB64
 	initEnv, err := NewEnvelope(MsgAuthChallenge, AuthChallengePayload{SessionID: sessionID, Data: initB64})
 	if err != nil {
 		return false, err
@@ -366,6 +372,7 @@ handshakeLoop:
 				if err := conn.WriteJSON(resp); err != nil {
 					return false, fmt.Errorf("sending handshake response: %w", err)
 				}
+				lastRound = nextB64
 			}
 		case MsgPendingApproval:
 			var payload PendingApprovalPayload
@@ -406,6 +413,7 @@ handshakeLoop:
 		}
 	}
 
+	defer c.openTokenSession(conn, lastRound)()
 	return true, c.sendLoop(ctx, conn)
 }
 
@@ -461,6 +469,8 @@ func (c *ClientConn) sendLoop(ctx context.Context, conn *websocket.Conn) error {
 				if c.cfg.OnCertStatusResponse != nil {
 					c.cfg.OnCertStatusResponse(payload.CertToken)
 				}
+			case MsgWAGIssued, MsgAccessTokenIssued, MsgTokenFailed:
+				c.deliverTokenAnswer(env)
 			case MsgCertFailed:
 				var payload CertFailedPayload
 				_ = env.Decode(&payload)

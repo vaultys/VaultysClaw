@@ -50,6 +50,23 @@ export async function signWag(input: WagInput): Promise<string> {
   );
 }
 
+/**
+ * What the holder of a grant needs to know to use it: which server it is for, and whether that server will
+ * ask for a VaultysID proof. Checks nothing, since only the server it is for can.
+ */
+export function readOwnGrant(assertion: string): { audience: string; vid?: string } {
+  readHeader(assertion, WAG_TYP);
+  let claims: Record<string, unknown>;
+  try {
+    claims = decodeJwt(assertion);
+  } catch {
+    throw new WagError("malformed", "Payload is not a JSON object");
+  }
+  const audience = Array.isArray(claims.aud) && claims.aud.length === 1 ? claims.aud[0] : claims.aud;
+  if (typeof audience !== "string") throw new WagError("missing_claim", "Missing claim: aud");
+  return { audience, vid: readConfirmation(claims)?.vid };
+}
+
 /** An issuer an administrator trusts. */
 export interface IssuerRegistration {
   id: string;

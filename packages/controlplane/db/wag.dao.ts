@@ -7,6 +7,7 @@ import type {
   SigningKey,
   TokenAudience,
   TrustedIssuer,
+  WorkloadIdentity,
 } from "@prisma/client";
 import {
   CapabilityCertificateDAO,
@@ -187,6 +188,62 @@ export class ExternalIdentityDAO {
         })
       ).count > 0
     );
+  }
+}
+
+export class WorkloadIdentityDAO {
+  static list(): Promise<(WorkloadIdentity & { actor: Actor })[]> {
+    return prisma.workloadIdentity.findMany({
+      include: { actor: true },
+      orderBy: { createdAt: "asc" },
+    });
+  }
+
+  static find(
+    issuer: string,
+    subject: string
+  ): Promise<(WorkloadIdentity & { actor: Actor }) | null> {
+    return prisma.workloadIdentity.findUnique({
+      where: { issuer_subject: { issuer, subject } },
+      include: { actor: true },
+    });
+  }
+
+  static findById(id: string): Promise<WorkloadIdentity | null> {
+    return prisma.workloadIdentity.findUnique({ where: { id } });
+  }
+
+  /** Whether any workload may still act as this Actor. */
+  static async isMapped(actorDid: string): Promise<boolean> {
+    return (
+      (await prisma.workloadIdentity.findFirst({
+        where: { actorDid },
+        select: { id: true },
+      })) !== null
+    );
+  }
+
+  /** Map a workload to an Actor, creating that Actor in the same transaction when `newActor` is given. */
+  static async create(
+    data: Prisma.WorkloadIdentityUncheckedCreateInput,
+    newActor?: Prisma.ActorUncheckedCreateInput
+  ): Promise<WorkloadIdentity> {
+    return prisma.$transaction(async (tx) => {
+      if (newActor) await tx.actor.create({ data: newActor });
+      return tx.workloadIdentity.create({ data });
+    });
+  }
+
+  static async delete(id: string): Promise<void> {
+    await prisma.workloadIdentity.deleteMany({ where: { id } });
+  }
+
+  static async touch(id: string): Promise<void> {
+    const now = new Date();
+    await prisma.workloadIdentity.update({
+      where: { id },
+      data: { lastUsedAt: now, actor: { update: { lastSeen: now } } },
+    });
   }
 }
 

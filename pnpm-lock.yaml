@@ -251,6 +251,9 @@ importers:
       '@vaultysclaw/trust':
         specifier: workspace:*
         version: link:../trust
+      '@vaultysclaw/wag':
+        specifier: workspace:*
+        version: link:../wag
       ws:
         specifier: ^8.18.0
         version: 8.21.2

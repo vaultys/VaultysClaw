@@ -30,6 +30,11 @@ export type ProtocolMessageType =
   | "kill_switch"
   | "sensor_telemetry"
   | "actor_config"
+  | "wag_request"
+  | "wag_issued"
+  | "access_token_request"
+  | "access_token_issued"
+  | "token_failed"
   | "error";
 
 export interface ProtocolMessage<P = unknown> {
@@ -187,6 +192,44 @@ export interface ActorConfigPayload {
      */
     maxStatusAgeSeconds: number;
   };
+}
+
+/** Ask for a Workload Authorization Grant naming this Actor (docs/WAG_TOKENS.md §5.2). */
+export interface WagRequestPayload {
+  /** The issuer URL of the authorization server it is for. Omit for the control plane's own. */
+  audience?: string;
+  /** Space-separated. Can only narrow. */
+  scope?: string;
+}
+
+export interface WagIssuedPayload {
+  /** `messageId` of the request. */
+  inReplyTo: string;
+  assertion: string;
+  expiresIn: number;
+}
+
+export interface AccessTokenRequestPayload {
+  assertion: string;
+  /** `signVaultysIdProof` over the assertion and this connection's completed `auth` challenge. */
+  proof: string;
+  resource: string;
+  scope?: string;
+}
+
+export interface AccessTokenIssuedPayload {
+  inReplyTo: string;
+  access_token: string;
+  token_type: string;
+  expires_in: number;
+  scope?: string;
+}
+
+/** `error` is an OAuth error code. */
+export interface TokenFailedPayload {
+  inReplyTo: string;
+  error: string;
+  reason: string;
 }
 
 export interface ErrorPayload {

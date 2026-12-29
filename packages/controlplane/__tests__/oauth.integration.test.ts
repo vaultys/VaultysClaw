@@ -5,7 +5,7 @@
  *
  *   TEST_DATABASE_URL=postgresql://…/vaultysclaw_test pnpm --filter @vaultysclaw/controlplane test
  */
-import { createPrivateKey, sign } from "node:crypto";
+import { createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Challenger, VaultysId, crypto as vCrypto } from "@vaultys/id";
@@ -15,6 +15,7 @@ import {
   JWT_BEARER_GRANT_TYPE,
   signVaultysIdProof,
   signWag,
+  TOKEN_EXCHANGE_GRANT_TYPE,
   verifyAccessToken,
   verifyWag,
   vidThumbprint,
@@ -697,6 +698,168 @@ describe.skipIf(!url)("tokens, with a database", async () => {
         (await exchange(await foreignWag({ subject: "unprivileged" }))).status
       ).toBe(200);
       expect(await events("token.refused")).toHaveLength(1);
+    });
+  });
+
+  describe("workloads of other systems", () => {
+    const CI = "https://token.ci.example";
+    const JOB = "repo:acme/app:ref:refs/heads/main";
+    const pair = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const ciJwks = {
+      keys: [
+        {
+          ...(pair.publicKey.export({ format: "jwk" }) as Json),
+          kid: "r1",
+          alg: "RS256",
+        },
+      ],
+    };
+    /** What GitHub Actions gives a job. */
+    function ciToken(claims: Json = {}) {
+      const now = Math.floor(Date.now() / 1000);
+      const input = [
+        { alg: "RS256", kid: "r1", typ: "JWT" },
+        { iss: CI, sub: JOB, aud: ISSUER, iat: now, exp: now + 300, ...claims },
+      ]
+        .map((part) => Buffer.from(JSON.stringify(part)).toString("base64url"))
+        .join(".");
+      return `${input}.${sign("sha256", Buffer.from(input), pair.privateKey).toString("base64url")}`;
+    }
+    const swap = (subjectToken: string, extra: Record<string, string> = {}) =>
+      postForm(token, {
+        grant_type: TOKEN_EXCHANGE_GRANT_TYPE,
+        subject_token: subjectToken,
+        subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
+        ...extra,
+      });
+    const map = (actorDid: string, extra: Json = {}) =>
+      db.WorkloadIdentityDAO.create({
+        issuer: CI,
+        subject: JOB,
+        staticJwks: ciJwks,
+        actorDid,
+        createdBy: "t",
+        ...extra,
+      } as never);
+
+    it("exchange their token for a grant, then a vouched token of the Actor they stand for", async () => {
+      const a = await agent();
+      await map(a.did);
+      const swapped = await swap(ciToken());
+      expect(swapped.body).toMatchObject({
+        issued_token_type: "urn:ietf:params:oauth:token-type:wag",
+        token_type: "N_A",
+      });
+      const res = await exchange(swapped.body.access_token);
+      expect(res.body.token_type).toBe("Bearer");
+      expect(await check(res.body.access_token)).toMatchObject({
+        subject: a.did,
+        assurance: "vouched",
+        confirmation: undefined,
+      });
+      // The grant is single-use, the workload's own token is not.
+      expect((await exchange(swapped.body.access_token)).status).toBe(400);
+      expect((await swap(ciToken())).status).toBe(200);
+    });
+
+    it("are refused alike when unknown or forged, and told what to fix once genuine", async () => {
+      const unmapped = await swap(ciToken());
+      const a = await agent();
+      await map(a.did);
+      const [head, body] = ciToken().split(".");
+      const forged = await swap(`${head}.${body}.${"A".repeat(342)}`);
+      const otherJob = await swap(
+        ciToken({ sub: "repo:acme/app:pull_request" })
+      );
+      expect(unmapped.status).toBe(400);
+      expect(unmapped.body.error).toBe("invalid_request");
+      expect(forged.body).toEqual(unmapped.body);
+      expect(otherJob.body).toEqual(unmapped.body);
+      expect(await events("token.refused")).toHaveLength(0);
+
+      expect(
+        (await swap(ciToken({ aud: "https://api.example" }))).body
+          .error_description
+      ).toContain(ISSUER);
+      expect((await swap(ciToken({ exp: 1 }))).body.error_description).toMatch(
+        /expired/
+      );
+      // Not a workload token at all: our own access token, or a grant.
+      expect((await swap(await foreignWag())).status).toBe(400);
+      expect(
+        (await swap(ciToken(), { actor_token: "x" })).body.error_description
+      ).toMatch(/behalf/);
+      expect((await swap(ciToken(), { audience: "https://x.example" })).body.error).toBe("invalid_target");
+    });
+
+    it("never receive a capability reserved for proven identities", async () => {
+      await db.CustomCapabilityDAO.create({
+        name: "acme:pay",
+        label: "Pay",
+        requiresVerified: true,
+        createdBy: "t",
+      });
+      const only = await agent(["acme:pay"]);
+      await map(only.did);
+      expect((await swap(ciToken())).body.error).toBe("invalid_grant");
+    });
+
+    it("lose access when the mapping goes, even with a grant or a token in hand", async () => {
+      const a = await agent();
+      const row = await map(a.did);
+      const { secret, hash } = newIntrospectSecret();
+      const live = await db.TokenAudienceDAO.create({
+        name: "Live",
+        url: "https://live.example",
+        introspectSecretHash: hash,
+        createdBy: "t",
+      });
+      const issued = await exchange((await swap(ciToken())).body.access_token, {
+        resource: live.url,
+      });
+      const ask = async () =>
+        (
+          await postForm(
+            introspection,
+            { token: issued.body.access_token },
+            {
+              authorization: `Basic ${Buffer.from(`${live.id}:${secret}`).toString("base64")}`,
+            }
+          )
+        ).body.active;
+      expect(await ask()).toBe(true);
+      const pending = (await swap(ciToken())).body.access_token;
+      await db.WorkloadIdentityDAO.delete(row.id);
+      expect(await ask()).toBe(false);
+      expect((await exchange(pending)).status).toBe(400);
+      expect((await swap(ciToken())).status).toBe(400);
+    });
+
+    it("may stand for a new Actor, which goes with it", async () => {
+      const did = "urn:uuid:6b1f0a0e-0000-4000-8000-000000000000";
+      await db.WorkloadIdentityDAO.create(
+        {
+          issuer: CI,
+          subject: JOB,
+          staticJwks: ciJwks,
+          actorDid: did,
+          createdBy: "t",
+        } as never,
+        { did, name: "Release job", kind: "workload" }
+      );
+      // Holds nothing until an admin grants something.
+      expect((await swap(ciToken())).body.error).toBe("invalid_grant");
+      await issueAdminGrant({
+        agentDid: did,
+        workspaceId: null,
+        capabilities: ["api_call"],
+        expiresAt: Date.now() + 3_600_000,
+        issuedBy: "test",
+      });
+      const res = await exchange((await swap(ciToken())).body.access_token);
+      expect((await check(res.body.access_token)).subject).toBe(did);
+      await db.ActorDAO.delete(did);
+      expect(await db.WorkloadIdentityDAO.find(CI, JOB)).toBeNull();
     });
   });
 

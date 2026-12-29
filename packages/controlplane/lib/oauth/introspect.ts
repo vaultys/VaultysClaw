@@ -2,7 +2,12 @@
 import { createHash, randomBytes, timingSafeEqual } from "crypto";
 import type { TokenAudience } from "@prisma/client";
 import { verifyAccessToken, WagError } from "@vaultysclaw/wag";
-import { ActorDAO, CustomCapabilityDAO, TokenAudienceDAO } from "@/db";
+import {
+  ActorDAO,
+  CustomCapabilityDAO,
+  TokenAudienceDAO,
+  WorkloadIdentityDAO,
+} from "@/db";
 import { isPlatformAccepted } from "./admission";
 import { getOAuthConfig } from "./config";
 import { OAuthError } from "./errors";
@@ -67,8 +72,15 @@ export async function introspect(
 
   const actor = await ActorDAO.findByDid(verified.subject);
   if (!actor) return inactive;
-  if (actor.kind === "external" && !(await isPlatformAccepted(actor.did)))
+  if (actor.kind === "external") {
+    if (!(await isPlatformAccepted(actor.did))) return inactive;
+  } else if (
+    // One of ours without a proof: it came in through a workload mapping, which may be gone.
+    verified.assurance === "vouched" &&
+    !(await WorkloadIdentityDAO.isMapped(actor.did))
+  ) {
     return inactive;
+  }
   const live = new Map(
     (await effectiveCertificates(actor, Date.now())).map((c) => [c.id, c])
   );

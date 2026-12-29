@@ -19,6 +19,15 @@ export {
 } from "./capability-manifest.js";
 export type { CapabilityManifest, DeclaredCapability } from "./capability-manifest.js";
 
+export { TokenSource, TokenRequestError, workloadGrants } from "./token-source.js";
+export type {
+  AccessTokenLease,
+  GrantProvider,
+  TokenRequest,
+  TokenResponse,
+  TokenSourceOptions,
+} from "./token-source.js";
+
 export { envelope } from "./protocol.js";
 export type {
   ProtocolMessage,

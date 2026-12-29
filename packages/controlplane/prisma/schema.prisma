@@ -82,6 +82,7 @@ model Actor {
   ownedActors     Actor[]                  @relation("ActorOwnership")
   ssoIdentity     SsoIdentity?
   externalIdentity ExternalIdentity?
+  workloadIdentities WorkloadIdentity[]
 
   @@index([kind])
   @@index([workspaceId])
@@ -843,6 +844,26 @@ model UsedAssertion {
   expiresAt DateTime
 
   @@index([expiresAt])
+}
+
+// A workload known by the token another system gives it: a Kubernetes service
+// account, a GitHub Actions job (docs/WAG_TOKENS.md §7.3). Its exact issuer and
+// subject stand for one Actor. Removed with that Actor.
+model WorkloadIdentity {
+  id         String    @id @default(uuid())
+  issuer     String
+  subject    String
+  // A JWK Set entered by hand, for an issuer we cannot reach. Null: fetched.
+  staticJwks Json?
+  actorDid   String
+  createdBy  String
+  createdAt  DateTime  @default(now())
+  lastUsedAt DateTime?
+
+  actor Actor @relation(fields: [actorDid], references: [did], onDelete: Cascade)
+
+  @@unique([issuer, subject])
+  @@index([actorDid])
 }
 
 // Where a token may be sent. "resource": an API that receives access tokens.

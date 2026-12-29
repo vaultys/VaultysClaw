@@ -27,4 +27,5 @@ export {
   TokenAudienceDAO,
   TokenRecordDAO,
   TrustedIssuerDAO,
+  WorkloadIdentityDAO,
 } from "./wag.dao";

@@ -9,7 +9,12 @@ import {
   type PresentedProof,
   type WagClaims,
 } from "@vaultysclaw/wag";
-import { ActorDAO, TokenRecordDAO, TrustedIssuerDAO } from "@/db";
+import {
+  ActorDAO,
+  TokenRecordDAO,
+  TrustedIssuerDAO,
+  WorkloadIdentityDAO,
+} from "@/db";
 import { categoryForKind } from "@/lib/actor-kinds";
 import { getKillSwitchState, suppressionForActor } from "@/lib/kill-switch";
 import { resolveExternalActor, tenantOf } from "./admission";
@@ -103,14 +108,18 @@ async function verify(
   }
 }
 
-/** One of our own agents, checked against its row rather than believed. */
+/**
+ * One of our own agents, checked against its row rather than believed. A grant of ours names a VaultysID
+ * unless it came from `token-exchange.ts`, and then the mapping behind it must still exist.
+ */
 async function resolveOwnActor(claims: WagClaims): Promise<Actor> {
   const actor = await ActorDAO.findByDid(claims.subject);
   if (
     !actor ||
     categoryForKind(actor.kind) === "human" ||
-    !claims.vid ||
-    claims.vid !== actorThumbprint(actor)
+    !(claims.vid
+      ? claims.vid === actorThumbprint(actor)
+      : await WorkloadIdentityDAO.isMapped(actor.did))
   ) {
     throw new OAuthError(
       "invalid_grant",

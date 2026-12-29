@@ -28,6 +28,8 @@ import {
   type ResourceLimits,
 } from "@vaultysclaw/policy";
 
+import { readOwnGrant, signVaultysIdProof } from "@vaultysclaw/wag";
+
 import { loadOrCreateIdentity } from "./identity.js";
 import { Handshake, HandshakeError } from "./handshake.js";
 import { loadCapabilityState, saveCapabilityState } from "./cap-state.js";
@@ -37,8 +39,11 @@ import {
   type CapabilityManifest,
   type DeclaredCapability,
 } from "./capability-manifest.js";
+import { TokenRequestError, type GrantProvider, type TokenResponse } from "./token-source.js";
 import {
   envelope,
+  type AccessTokenIssuedPayload,
+  type AccessTokenRequestPayload,
   type ActorConfigPayload,
   type AuthChallengePayload,
   type AuthCompletePayload,
@@ -54,6 +59,9 @@ import {
   type CertStatusResponsePayload,
   type ProtocolMessageType,
   type RegistrationPendingPayload,
+  type TokenFailedPayload,
+  type WagIssuedPayload,
+  type WagRequestPayload,
 } from "./protocol.js";
 
 export interface ActorRuntimeConfig {
@@ -143,6 +151,7 @@ const DEFAULTS = {
   reconnectMaxDelayMs: 30_000,
   /** How long to wait for a `cert_status_response` before treating the check as failed. */
   statusTimeoutMs: 10_000,
+  tokenTimeoutMs: 10_000,
   /**
    * Refresh interval used until the control plane has pushed an `actor_config`.
    *
@@ -165,7 +174,7 @@ interface HeldCertificate {
   expiresAt: number | null;
 }
 
-export class ActorRuntime extends EventEmitter {
+export class ActorRuntime extends EventEmitter implements GrantProvider {
   private readonly cfg: Required<Pick<ActorRuntimeConfig, "name" | "kind" | "controlPlaneWsUrl" | "identityPath">> & ActorRuntimeConfig;
   private readonly log: NonNullable<ActorRuntimeConfig["logger"]>;
   private readonly manifest: CapabilityManifest;
@@ -175,6 +184,8 @@ export class ActorRuntime extends EventEmitter {
 
   private authHandshake: Handshake | null = null;
   private authSessionId: string | null = null;
+  /** The last `auth` round we sent on this connection, which is what a token proof has to cover. */
+  private authChallengeSent: string | null = null;
   private certHandshake: Handshake | null = null;
   private certSessionId: string | null = null;
 
@@ -204,6 +215,11 @@ export class ActorRuntime extends EventEmitter {
   private readonly pendingStatusChecks = new Map<
     string,
     { resolve: (body: CertStatusResponseBody) => void; reject: (err: Error) => void; timer: NodeJS.Timeout }
+  >();
+  /** Token requests under way, keyed by the `messageId` the answer refers to. */
+  private readonly pendingTokens = new Map<
+    string,
+    { resolve: (payload: unknown) => void; reject: (err: Error) => void; timer: NodeJS.Timeout }
   >();
 
   constructor(config: ActorRuntimeConfig) {
@@ -445,6 +461,70 @@ export class ActorRuntime extends EventEmitter {
     return this.serverVid();
   }
 
+  /** The key this Actor proves its identity with, once loaded. */
+  proofIdentity(): VaultysId | null {
+    return this.vaultysId;
+  }
+
+  /**
+   * Ask the control plane for a Workload Authorization Grant naming this Actor: a signed statement of who it
+   * is, usable once within 45 seconds. `audience` is the issuer URL of the authorization server it is for,
+   * which an admin must have registered. Usually you want `TokenSource`, which turns it into a token.
+   */
+  async requestGrant(request: { audience?: string; scope?: string } = {}): Promise<string> {
+    const issued = await this.askForToken<WagIssuedPayload>("wag_request", request satisfies WagRequestPayload);
+    return issued.assertion;
+  }
+
+  /**
+   * An access token for a service that trusts our control plane. This connection's handshake is the VaultysID
+   * proof, so nothing goes over HTTP.
+   *
+   * With `jkt` the token is bound to that DPoP key, for HTTP. Without, it is bound to this VaultysID, for a
+   * peer that checks the signature of each message.
+   */
+  async requestAccessToken(request: { resource: string; scope?: string; jkt?: string }): Promise<TokenResponse> {
+    const assertion = await this.requestGrant({ scope: request.scope });
+    if (!this.authChallengeSent || !this.vaultysId) throw new Error("Not connected to the control plane");
+    const proof = await signVaultysIdProof(this.vaultysId, {
+      assertion,
+      challenge: new Uint8Array(Buffer.from(this.authChallengeSent, "base64")),
+      audience: readOwnGrant(assertion).audience,
+      jkt: request.jkt,
+    });
+    return this.askForToken<AccessTokenIssuedPayload>("access_token_request", {
+      assertion,
+      proof,
+      resource: request.resource,
+      scope: request.scope,
+    } satisfies AccessTokenRequestPayload);
+  }
+
+  private askForToken<T>(type: ProtocolMessageType, payload: unknown): Promise<T> {
+    const ws = this.ws;
+    if (this.status !== "connected" || !ws || ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error("Not connected to the control plane"));
+    }
+    const message = envelope(type, payload);
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(
+        () => this.settleToken(message.messageId, new Error(`Timed out waiting for an answer to ${type}`)),
+        DEFAULTS.tokenTimeoutMs
+      );
+      this.pendingTokens.set(message.messageId, { resolve: resolve as (p: unknown) => void, reject, timer });
+      ws.send(JSON.stringify(message));
+    });
+  }
+
+  private settleToken(messageId: string, outcome: unknown): void {
+    const waiter = this.pendingTokens.get(messageId);
+    if (!waiter) return;
+    clearTimeout(waiter.timer);
+    this.pendingTokens.delete(messageId);
+    if (outcome instanceof Error) waiter.reject(outcome);
+    else waiter.resolve(outcome);
+  }
+
   /** Send a kind-specific message over the authenticated connection. */
   send<P>(type: ProtocolMessageType, payload: P): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
@@ -487,6 +567,7 @@ export class ActorRuntime extends EventEmitter {
       this.requestedThisConnection = false;
       this.authHandshake = null;
       this.authSessionId = null;
+      this.authChallengeSent = null;
       this.certHandshake = null;
       this.certSessionId = null;
       // Re-derived from the new handshake. Caching it across connections would keep trusting a key
@@ -526,6 +607,7 @@ export class ActorRuntime extends EventEmitter {
 
       ws.on("close", () => {
         this.clearHeartbeat();
+        for (const id of [...this.pendingTokens.keys()]) this.settleToken(id, new Error("Connection closed"));
         if (this.status !== "idle") this.setStatus("disconnected");
         resolve();
       });
@@ -584,6 +666,15 @@ export class ActorRuntime extends EventEmitter {
       case "cert_status_response":
         this.onCertStatusResponse(message.payload as CertStatusResponsePayload);
         break;
+      case "wag_issued":
+      case "access_token_issued":
+        this.settleToken((message.payload as WagIssuedPayload).inReplyTo, message.payload);
+        break;
+      case "token_failed": {
+        const failed = message.payload as TokenFailedPayload;
+        this.settleToken(failed.inReplyTo, new TokenRequestError(failed.error, failed.reason));
+        break;
+      }
       case "pong":
         break;
       case "error":
@@ -623,6 +714,7 @@ export class ActorRuntime extends EventEmitter {
     // An empty round means there is nothing further to send from this side —
     // echoing it back would look like a malformed round to the server.
     if (next) {
+      this.authChallengeSent = next;
       this.sendRaw("auth_challenge", { sessionId: payload.sessionId, data: next });
     }
   }

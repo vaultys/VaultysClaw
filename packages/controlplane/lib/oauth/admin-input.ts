@@ -12,6 +12,19 @@ function requireText(form: FormData, name: string, label: string): string {
   return value;
 }
 
+/** A JWK Set entered by hand, or null to read the one the issuer publishes. */
+function readStaticJwks(form: FormData): KeySet | null {
+  const jwks = text(form, "staticJwks");
+  if (!jwks) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jwks);
+  } catch {
+    throw new Error("The key set is not valid JSON");
+  }
+  return parseKeySet(parsed);
+}
+
 export interface IssuerSettings {
   name: string;
   staticJwks: KeySet | null;
@@ -30,21 +43,10 @@ export function readIssuerSettings(
       "The agent limit must be a whole number between 1 and 100000"
     );
   }
-  const jwks = text(form, "staticJwks");
-  let staticJwks: KeySet | null = null;
-  if (jwks) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(jwks);
-    } catch {
-      throw new Error("The key set is not valid JSON");
-    }
-    staticJwks = parseKeySet(parsed);
-  }
   const wanted = form.getAll("capabilities").map(String);
   return {
     name: requireText(form, "name", "Name"),
-    staticJwks,
+    staticJwks: readStaticJwks(form),
     defaultCapabilities: grantable.filter((c) => wanted.includes(c)),
     workspaceId: text(form, "workspaceId") || null,
     maxAgents,
@@ -92,6 +94,38 @@ export function readIssuerIdentity(
       throw new Error("This customer is already registered");
   }
   return { issuer, tenantClaimName, tenantClaimValue };
+}
+
+/** A workload to map, and the Actor it stands for: an existing one, or a new one by name. */
+export function readWorkload(
+  form: FormData,
+  ownIssuer: string | null
+): {
+  issuer: string;
+  subject: string;
+  staticJwks: KeySet | null;
+  actorDid: string | null;
+  newActorName: string | null;
+} {
+  // Both kept as typed: they are compared with the token's claims character by character.
+  const issuer = requireText(form, "issuer", "Issuer URL");
+  assertIssuerUrl(issuer);
+  if (issuer === ownIssuer)
+    throw new Error("This is our own issuer URL. Enter the other system's.");
+  const subject = requireText(form, "subject", "Subject");
+  if (subject.includes("*"))
+    throw new Error("The subject must be exact: wildcards are not supported");
+  const actorDid = text(form, "actorDid") || null;
+  const newActorName = text(form, "newActorName") || null;
+  if (Boolean(actorDid) === Boolean(newActorName))
+    throw new Error("Choose an existing agent, or name a new one, not both");
+  return {
+    issuer,
+    subject,
+    staticJwks: readStaticJwks(form),
+    actorDid,
+    newActorName,
+  };
 }
 
 export function readAudience(

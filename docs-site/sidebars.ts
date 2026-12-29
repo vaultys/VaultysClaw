@@ -55,6 +55,7 @@ const sidebars: SidebarsConfig = {
         "guides/model-registry",
         "guides/sensors",
         "guides/harness-hooks",
+        "guides/service-tokens",
         "guides/deployment",
       ],
     },

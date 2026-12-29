@@ -1,8 +1,13 @@
-import { JWT_BEARER_GRANT_TYPE, type PresentedProof } from "@vaultysclaw/wag";
+import {
+  JWT_BEARER_GRANT_TYPE,
+  TOKEN_EXCHANGE_GRANT_TYPE,
+  type PresentedProof,
+} from "@vaultysclaw/wag";
 import { OAuthError } from "@/lib/oauth/errors";
 import { exchangeWag } from "@/lib/oauth/exchange";
 import { answer, readBytes, readForm } from "@/lib/oauth/http";
 import { finishSession } from "@/lib/oauth/srp-sessions";
+import { exchangeWorkloadToken } from "@/lib/oauth/token-exchange";
 
 export const dynamic = "force-dynamic";
 
@@ -36,10 +41,12 @@ export function POST(req: Request): Promise<Response> {
     const grantType = form.get("grant_type");
     if (!grantType)
       throw new OAuthError("invalid_request", "grant_type is required");
+    if (grantType === TOKEN_EXCHANGE_GRANT_TYPE)
+      return exchangeWorkloadToken(form);
     if (grantType !== JWT_BEARER_GRANT_TYPE) {
       throw new OAuthError(
         "unsupported_grant_type",
-        `Only ${JWT_BEARER_GRANT_TYPE} is supported`
+        `Only ${JWT_BEARER_GRANT_TYPE} and ${TOKEN_EXCHANGE_GRANT_TYPE} are supported`
       );
     }
     const assertion = form.get("assertion");

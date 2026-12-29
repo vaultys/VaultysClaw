@@ -9,6 +9,7 @@ the clock is a parameter. Import via `@vaultysclaw/wag`. Design:
 | File | What |
 |---|---|
 | `src/grant.ts` | `signWag` for our agents, `verifyWag` for any trusted issuer |
+| `src/workload.ts` | `verifyWorkloadToken`: the OIDC token of another system, for token exchange |
 | `src/proof.ts` | `signVaultysIdProof`, and `resolveAssurance`: `vouched`, `verified`, or refused |
 | `src/access-token.ts` | `issueAccessToken`, `verifyAccessToken`, `assertVidHolder` |
 | `src/ledger.ts` | certificates → `authorization_details` → certificates, and the plain OAuth `scope` |

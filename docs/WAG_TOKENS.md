@@ -1,7 +1,7 @@
 # WAG Tokens with a VaultysID Proof — Design
 
-**Status:** the token library (`packages/wag`, `sdk-go/wag`) and the control plane (`lib/oauth/`) are
-implemented; token exchange (§7.3), SDK integration and migrated demos are not. Pinned to
+**Status:** the token library (`packages/wag`, `sdk-go/wag`), the control plane (`lib/oauth/`), token
+exchange and both SDKs are implemented; the demos, the sensor and the hooks are not migrated. Pinned to
 [`draft-carleton-workload-authz-grant-02`](https://www.ietf.org/archive/id/draft-carleton-workload-authz-grant-02.txt)
 (2 November 2026), an individual Internet-Draft that may change or be withdrawn.
 
@@ -289,8 +289,20 @@ used in a decision.
 | A gateway that calls back | introspection (RFC 7662), which also covers `stapleTtlSeconds: 0` |
 | Kubernetes, GitHub Actions or another OIDC issuer | token exchange (RFC 8693): their token in, a WAG out |
 
-Token exchange is off until an admin maps an OIDC issuer and subject to one Actor. The result is
-`vouched`.
+How to use each is in `docs-site/docs/guides/service-tokens.md`.
+
+**Token exchange** is off until an admin maps an OIDC issuer and subject to one Actor, exactly: no
+wildcards. The incoming token must name us as its only audience and live at most 24 hours. The result is a
+WAG of ours without `cnf.vid`, which our token endpoint takes as `vouched`, and only while the mapping
+exists. It is the only way such a WAG comes to be.
+
+**The middleware** accepts a DPoP-bound token with its proof, or a plain bearer one. It refuses a token
+bound to a VaultysID, which plain HTTP cannot prove. It checks a proof against the resource's registered
+origin, never the request's `Host`. It remembers proofs in memory, so behind several instances one proof
+could work once on each during its 30 seconds.
+
+**The token source** sends a token only to the resource's own origin and follows no redirect. Over HTTP it
+checks the server's VaultysID against a pinned one, else against the server's metadata.
 
 ## 8. HTTP surface
 
@@ -299,7 +311,7 @@ Token exchange is off until an admin maps an OIDC issuer and subject to one Acto
 | `/.well-known/oauth-authorization-server` | AS metadata (RFC 8414), including `authorization_grant_profiles_supported` |
 | `/.well-known/openid-configuration` | issuer metadata, the form Anthropic reads |
 | `/.well-known/jwks.json` | public keys |
-| `POST /oauth/token` | JWT bearer grant; token exchange (not implemented yet) |
+| `POST /oauth/token` | JWT bearer grant; token exchange (RFC 8693) |
 | `POST /oauth/vaultysid/challenge` | §5.1 step 1 |
 | `POST /oauth/introspect` | authenticated services only |
 | `POST /oauth/session` | a signed-in human's access token (JSON body) |
@@ -322,13 +334,14 @@ the old one for an hour after. After a leak, an admin replaces all keys at once.
 | `packages/wag` (new, pure) | WAG and access-token sign and verify, `cnf.vid`, proof statement, DPoP, ledger adapter. Depends on `jose`, `@vaultys/id`, `policy`, `trust` |
 | `sdk-go/wag` (new) | verify access tokens and proofs, sign proofs. ES256 only, standard library crypto. Issuing tokens and verifying WAGs stay in TypeScript |
 | `packages/controlplane/lib/oauth/` | issuer, AS, key rotation, key fetching, admission |
-| `packages/sdk` | `getAccessToken(resource)`, middleware |
+| `packages/sdk` | `TokenSource`, and `TokenGuard` under `@vaultysclaw/sdk/protect` |
+| `sdk-go/tokens` | the same in Go: `Source`, `Workload`, `Guard` |
 
 Everything tied to the draft stays inside `packages/wag`, so a new revision touches one package.
 
 New tables: `TrustedIssuer`, `ExternalIdentity` (unique on issuer, customer claim and subject), `UsedAssertion`
 (unique on issuer and `jti`, purged after expiry), `TokenAudience`, `SigningKey`, `IssuedToken`
-(metadata only, never the token).
+(metadata only, never the token), `WorkloadIdentity` (unique on issuer and subject).
 
 New events, each following the six steps in the root `CLAUDE.md`: `issuer.trusted`,
 `issuer.removed`, `external_agent.admitted`, `external_agent.cap_reached`, `token.refused`.
@@ -369,6 +382,8 @@ An equivalence suite runs `permission-vectors.json` through *ledger → token �
 | Forged token | Refused: not signed by the pinned key |
 | Issuer key leaked | Attacker can mint **access tokens** for anyone. Rotate and re-pin. Same severity as losing the control plane's VaultysID today |
 | Compromised external platform | Can name any agent it likes, within its default profile and cap |
+| Stolen or misused workload token | Works as that Actor until it expires, `vouched` only. Removing the mapping stops it |
+| Workload name taken over (a GitHub repository renamed, then recreated by someone else) | **Works** if the mapped subject has only names. Include `repository_id` |
 | Flood of new agents | Stopped by the cap |
 
 ## 12. Migration
@@ -396,12 +411,11 @@ An equivalence suite runs `permission-vectors.json` through *ledger → token �
 | New external agents are admitted automatically | The draft requires it; profile, cap and ledger row bound it |
 | `cnf.vid` without a proof is refused, never downgraded | Otherwise the proof is optional for an attacker |
 | No holder-side delegation | Accepted in `ARCHITECTURE_V2.md` §4.4; Biscuit is dropped with it |
+| An agent keeps the same `sub` (its DID) at every service | Every service can verify the VaultysID. Accepted cost: services that compare notes can link one agent's activity |
 | Signed with ES256 | Interoperability. The token is not post-quantum; a hybrid VaultysID protects the proof only |
 
 ## 14. Open questions
 
-- **Linkability.** A DID as `sub` lets two services recognise the same agent. Should third-party
-  audiences get a different identifier each? `cnf.vid` would have to be dropped there too.
 - **Hybrid holders in Go.** A Go service cannot recognise them until the Go VaultysID package supports
   Dilithium.
 - **Draft changes.** If the working group adopts another proof of possession, `vid` should become a

@@ -1,20 +1,26 @@
 "use server";
 
+import { randomUUID } from "crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { Prisma } from "@prisma/client";
 import {
+  ActorDAO,
   AuditLogDAO,
   ExternalIdentityDAO,
   TokenAudienceDAO,
   TrustedIssuerDAO,
+  WorkloadIdentityDAO,
 } from "@/db";
+import { categoryForKind } from "@/lib/actor-kinds";
+import { encodeDidParam } from "@/lib/actor-route";
 import { recordEvent } from "@/lib/audit";
 import { grantableCapabilitiesForKind } from "@/lib/capabilities";
 import {
   readAudience,
   readIssuerIdentity,
   readIssuerSettings,
+  readWorkload,
 } from "@/lib/oauth/admin-input";
 import { getOAuthConfig } from "@/lib/oauth/config";
 import { newIntrospectSecret } from "@/lib/oauth/introspect";
@@ -202,6 +208,78 @@ export async function allowAgentAgainAction(form: FormData): Promise<void> {
   if (await ExternalIdentityDAO.forget(id))
     await audit(performedBy, "external_agent_allowed_again", { did: id }, id);
   revalidatePath("/admin/integrations/tokens/issuers/[id]", "page");
+}
+
+/** Let a Kubernetes, GitHub Actions or other workload act as an Actor (docs/WAG_TOKENS.md §7.3). */
+export async function mapWorkloadAction(
+  _: TokenActionState,
+  form: FormData
+): Promise<TokenActionState> {
+  const performedBy = await requireAdmin();
+  let next = TAB;
+  try {
+    const { issuer, subject, staticJwks, actorDid, newActorName } =
+      readWorkload(form, ownConfig()?.issuer ?? null);
+    if (await WorkloadIdentityDAO.find(issuer, subject))
+      return { error: "This workload is already mapped" };
+    if (actorDid) {
+      const actor = await ActorDAO.findByDid(actorDid);
+      if (
+        !actor ||
+        categoryForKind(actor.kind) === "human" ||
+        actor.kind === "external"
+      )
+        return { error: "This Actor cannot stand for a workload" };
+    }
+    if (!staticJwks) {
+      // A wrong address would otherwise only show when the first token is refused.
+      await discoverKeys(issuer).catch((err) => {
+        throw new Error(
+          `Could not read this issuer's keys: ${message(err)}. If it is not on the public internet, paste its keys.`
+        );
+      });
+    }
+    const did = actorDid ?? `urn:uuid:${randomUUID()}`;
+    const row = await WorkloadIdentityDAO.create(
+      {
+        issuer,
+        subject,
+        actorDid: did,
+        createdBy: performedBy.did,
+        ...(staticJwks
+          ? { staticJwks: staticJwks as unknown as Prisma.InputJsonValue }
+          : {}),
+      },
+      newActorName ? { did, name: newActorName, kind: "workload" } : undefined
+    );
+    forgetIssuerKeys(issuer);
+    await audit(
+      performedBy,
+      "workload_mapped",
+      { issuer, subject, actorDid: did, newActor: Boolean(newActorName) },
+      row.id
+    );
+    // A new Actor holds nothing yet: its page is where to grant something.
+    if (newActorName) next = `/admin/actors/${encodeDidParam(did)}`;
+  } catch (err) {
+    return { error: message(err) };
+  }
+  revalidatePath("/admin/integrations");
+  redirect(next);
+}
+
+export async function unmapWorkloadAction(form: FormData): Promise<void> {
+  const performedBy = await requireAdmin();
+  const row = await WorkloadIdentityDAO.findById(String(form.get("id") ?? ""));
+  if (!row) return;
+  await WorkloadIdentityDAO.delete(row.id);
+  await audit(
+    performedBy,
+    "workload_unmapped",
+    { issuer: row.issuer, subject: row.subject, actorDid: row.actorDid },
+    row.id
+  );
+  revalidatePath("/admin/integrations");
 }
 
 export async function addServiceAction(

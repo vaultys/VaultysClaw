@@ -141,12 +141,11 @@ export async function issueTokenFor(input: {
   };
 }
 
-/**
- * Sign a WAG for one of our agents, for our own token endpoint or a registered authorization server.
- * `did` must come from an authenticated connection.
- */
-export async function issueWagFor(
-  did: string,
+/** Sign a WAG for one of our agents, for our own token endpoint or a registered authorization server. */
+async function signGrant(
+  actor: Actor,
+  /** The thumbprint the grant is bound to. Null: nobody proved a VaultysID, so it is only vouched for. */
+  vid: string | null,
   request: { audience?: string; scope?: string }
 ): Promise<{ assertion: string; expiresIn: number }> {
   const config = getOAuthConfig();
@@ -162,27 +161,18 @@ export async function issueWagFor(
       "unknown_audience"
     );
   }
-
-  const actor = await ActorDAO.findByDid(did);
-  const vid = actor && actorThumbprint(actor);
   // A WAG is for a workload acting for itself: never for a human, nor for another platform's agent.
-  if (
-    !actor ||
-    !vid ||
-    categoryForKind(actor.kind) === "human" ||
-    actor.kind === "external"
-  ) {
-    throw new OAuthError(
-      "invalid_grant",
-      "This Actor cannot receive a grant",
-      "not_eligible"
-    );
-  }
+  if (categoryForKind(actor.kind) === "human" || actor.kind === "external")
+    throw notEligible();
+
   const now = Date.now();
   const usable =
     !suppressionForActor(actor, await getKillSwitchState()) &&
     selectGrants(await effectiveCertificates(actor, now), {
-      assurance: "verified",
+      assurance: vid ? "verified" : "vouched",
+      requiresVerified: new Set(
+        await CustomCapabilityDAO.listRequiresVerified()
+      ),
       now,
     }).length > 0;
   if (!usable)
@@ -195,16 +185,43 @@ export async function issueWagFor(
   const assertion = await signWag({
     issuer: config.issuer,
     allowLoopbackHttp: config.allowLoopbackHttp,
-    subject: did,
+    subject: actor.did,
     audience,
     key: await getSigningKey(),
-    vid,
+    vid: vid ?? undefined,
     scope: parseScope(request.scope),
     nickname: actor.name,
     now,
   });
   return { assertion, expiresIn: MAX_WAG_LIFETIME };
 }
+
+const notEligible = () =>
+  new OAuthError(
+    "invalid_grant",
+    "This Actor cannot receive a grant",
+    "not_eligible"
+  );
+
+/** For an agent connected here. `did` must come from its authenticated connection. */
+export async function issueWagFor(
+  did: string,
+  request: { audience?: string; scope?: string }
+): Promise<{ assertion: string; expiresIn: number }> {
+  const actor = await ActorDAO.findByDid(did);
+  const vid = actor && actorThumbprint(actor);
+  if (!actor || !vid) throw notEligible();
+  return signGrant(actor, vid, request);
+}
+
+/**
+ * For a workload another system identified. Not bound to a VaultysID even if the Actor has one, since
+ * nobody proved it: the grant carries no `cnf.vid`, and so never yields more than `vouched`.
+ */
+export const issueWorkloadWag = (
+  actor: Actor,
+  request: { audience?: string; scope?: string }
+) => signGrant(actor, null, request);
 
 /** A token for a signed-in human (docs/WAG_TOKENS.md §6.3). Bound to their VaultysID: useless without it. */
 export async function issueHumanToken(

@@ -940,6 +940,7 @@ The control plane as a token issuer and OAuth authorization server. Design and t
 | File | What |
 |---|---|
 | `exchange.ts` | the token endpoint's logic, shared by HTTP and the WebSocket |
+| `token-exchange.ts` | RFC 8693: a mapped workload's OIDC token in, a WAG out |
 | `issue.ts` | WAGs for our agents, access tokens, tokens for signed-in humans |
 | `rights.ts` | effective certificates (`resolveCertStatus`), lifetime from the staple TTL |
 | `admission.ts` | first contact with an outside platform's agent |
@@ -959,7 +960,10 @@ Integrations → Tokens.
   Do not add a cascade.
 - **An unknown, paused or forged issuer gets one same answer**, and no event. Anyone can call this endpoint.
 - **The default staple TTL is 0**, so by default only services that use introspection can receive tokens.
-- **Kind `external`** is set by admission alone; `isRegisterableKind` refuses it.
+- **A WAG of ours without `cnf.vid`** can only come from token exchange. `exchange.ts` accepts it, and
+  `introspect.ts` keeps its tokens active, only while a `WorkloadIdentity` maps that Actor.
+- **Kinds `external` and `workload`** are set by admission and by mapping alone; `isRegisterableKind`
+  refuses them.
 - Admin changes other than trusting or removing a platform are audited as `tokens.config_updated`, which is
   not in the webhook catalog.
 

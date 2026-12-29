@@ -114,6 +114,14 @@ const (
 	// control plane's key (grant.VerifyStatusResponse), so it can be persisted and
 	// re-verified offline rather than trusted because of the socket it came on.
 	MsgCertStatusResponse MessageType = "cert_status_response"
+
+	// Tokens for a connected Actor (docs/WAG_TOKENS.md §5.2). Each answer names
+	// the messageId of its request in inReplyTo. See tokens.go.
+	MsgWAGRequest         MessageType = "wag_request"
+	MsgWAGIssued          MessageType = "wag_issued"
+	MsgAccessTokenRequest MessageType = "access_token_request"
+	MsgAccessTokenIssued  MessageType = "access_token_issued"
+	MsgTokenFailed        MessageType = "token_failed"
 )
 
 // Envelope is the JSON message wrapper exchanged over the WebSocket

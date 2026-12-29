@@ -9,9 +9,11 @@
 
 export const NAME_PREFIX = "ecw-";
 export const WORKSPACE_SLUG = "ecw-sentinelle";
-/** Staple TTL for the operation's workspace — and so the bound on how long a revoked member can
+/** The operation's workspace setting that bounds a token's life — and so how long a revoked member can
  *  still be believed by its peers. Short on purpose: it is the number the audience watches. */
-export const STAPLE_TTL_SECONDS = 6;
+export const TOKEN_TTL_SECONDS = 6;
+/** The service every fleet token is for: the radio itself. Fictional, so it resolves nowhere. */
+export const MESH_RESOURCE = "https://radio.sentinelle.invalid/";
 
 export interface RegistryEntry {
   name: string;

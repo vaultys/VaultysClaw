@@ -4,14 +4,16 @@
  * and a developer workstation where an ungoverned Claude Code is found and brought under control.
  *
  * Built like the ECW demonstrator: every member is an `ActorRuntime` with its own VaultysId against
- * the isolated simulator control plane, certificates are really issued, statuses really signed, and
- * every decision a peer makes is a signature check against the control plane's key (`../ecw/mesh.ts`).
+ * the isolated simulator control plane, certificates are really issued, access tokens really signed, and
+ * every decision a peer makes is a signature check against the control plane's token keys
+ * (`../ecw/mesh.ts`). The auditors' agent is the exception: it belongs to another, simulated platform,
+ * holds no VaultysID, and calls a real HTTP API protected by the SDK's `TokenGuard`.
  * The presenter owns the message bus, the scripted "LLM" intentions and the attacker; it never
  * decides an authorization itself. The one exception is the harness safety floor, which mirrors
  * `sdk-go/toolgate` and is labelled as such on screen.
  *
  * Database writes, all against the disposable simulator database only (`assertDemoTarget`):
- * registry entries and workspaces for the fictional bank, its people, approval of `bank-`
+ * registry entries, workspaces, services and trusted platform for the fictional bank, its people, approval of `bank-`
  * registrations (the same back door as `simulator approve`), and the stand shortcut for revocation —
  * a ledger write plus an audit entry. The kill switch is armed from the console, never from here.
  */
@@ -20,12 +22,18 @@ import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { VaultysId } from "@vaultys/id";
-import { ActorRuntime, loadOrCreateIdentity } from "@vaultysclaw/sdk";
+import { ActorRuntime, loadOrCreateIdentity, TokenRequestError, TokenSource } from "@vaultysclaw/sdk";
+import { TokenGuard } from "@vaultysclaw/sdk/protect";
+import { generateSigningKey, signWag } from "@vaultysclaw/wag";
 import { prisma, disconnect, allowedForKind, upsertPeople } from "../db.js";
 import { assertDemoTarget } from "../guided/checks.js";
-import { forgeStaple, peekStaple, signFleetMessage, verifyFleetMessage, type Verdict } from "../ecw/mesh.js";
+import { issueStandingGrant, serverIdentity } from "../grants.js";
+import { MemberToken, registerService, TokenKeys } from "../tokens.js";
+import { forgeToken, peekToken, signFleetMessage, verifyFleetMessage, type Verdict } from "../ecw/mesh.js";
 import {
   AGENT_ACTIONS,
+  AUDITOR,
+  AUDITOR_CALLS,
   BANK_NAME,
   BENEFICIARIES,
   DEVELOPER,
@@ -36,11 +44,12 @@ import {
   LARGE_AMOUNT,
   LEGIT_EMAIL,
   MEMBERS,
+  MESH_RESOURCE,
   MESSAGE_REQUIREMENT,
   NAME_PREFIX,
   REGISTRY,
   RSSI,
-  STAPLE_TTL_SECONDS,
+  TOKEN_TTL_SECONDS,
   TOOL_CALLS,
   TRAPPED_EMAIL,
   TREASURER,
@@ -60,7 +69,10 @@ const db = prisma(process.env.DATABASE_URL);
 const token = randomBytes(32).toString("hex");
 const consoleUrl = "http://localhost:3003";
 const dataRoot = path.resolve(".simdata/bank");
-const TTL_MS = STAPLE_TTL_SECONDS * 1000;
+const keys = new TokenKeys(consoleUrl, MESH_RESOURCE);
+/** The bank's API for outside agents. Served by this very process, behind the guard any API would use. */
+const API_RESOURCE = `http://localhost:${PORT}/api`;
+const api = new TokenGuard({ issuer: consoleUrl, resource: API_RESOURCE, allowLoopbackHttp: true });
 const MAX_MESSAGE_AGE_MS = 4_000;
 const pages = {
   flow: await fs.readFile(new URL("./flow.html", import.meta.url), "utf8"),
@@ -89,8 +101,7 @@ interface Member {
   runtime: ActorRuntime;
   vid: VaultysId;
   seen: RecentIds;
-  /** The newest staple that said "active" — what an attacker holding this key keeps replaying. */
-  lastActiveStaple: string | null;
+  tokens: MemberToken;
 }
 
 interface TraceStep {
@@ -155,7 +166,6 @@ let links: Link[] = [];
 const counters = { accepted: 0, rejected: 0, attacksBlocked: 0, executed: 0 };
 const lastLogged = new Map<string, number>();
 let payments: Payment[] = [];
-let attacker: VaultysId | null = null;
 
 /** Scene 1: the normal payment chain, one step per click. */
 const flow = {
@@ -183,6 +193,15 @@ const injection = {
 };
 /** Scene 5: kill switch, armed and disarmed in the console. */
 const killSwitch = { armed: [] as string[], since: {} as Record<string, number>, tests: [] as Trace[] };
+/** Scene 7: the auditors' agent, from another platform. */
+const auditor = {
+  source: null as TokenSource | null,
+  subject: "",
+  actorDid: null as string | null,
+  mistake: false,
+  results: {} as Record<string, { allowed: boolean; at: string }>,
+  lastTrace: null as Trace | null,
+};
 /** Scene 6: shadow AI. */
 const shadow = {
   scannedAt: null as number | null,
@@ -231,7 +250,7 @@ async function startMember(spec: MemberSpec): Promise<Member> {
     reconnectMaxDelayMs: 3000,
     logger: { debug() {}, info() {}, warn() {}, error() {} },
   });
-  const member: Member = { spec, name, runtime, vid, seen: new RecentIds(), lastActiveStaple: null };
+  const member: Member = { spec, name, runtime, vid, seen: new RecentIds(), tokens: new MemberToken(runtime, MESH_RESOURCE) };
   runtime.on("capabilityChange", (change: { reason: string; removed: readonly string[] }) => {
     if (change.reason === "certificate_issued") log("ok", spec.label, "Certificat reçu du control plane");
     else if (change.removed.length) log("alert", spec.label, `Droits retirés (${change.reason})`);
@@ -264,7 +283,7 @@ async function ensureFixtures() {
     await db.customCapability.upsert({
       where: { name: entry.name },
       create: { ...entry, vendor, action, createdBy: adminDid ?? "system:bank-demo" },
-      update: { label: entry.label, description: entry.description, group: entry.group },
+      update: { label: entry.label, description: entry.description, group: entry.group, requiresVerified: entry.requiresVerified ?? false },
     });
   }
   for (const z of ZONES) {
@@ -277,12 +296,15 @@ async function ensureFixtures() {
         description: `Démonstrateur bancaire — ${z.label}`,
         color: z.color,
         certFailMode: "closed",
-        certStapleTtlSeconds: STAPLE_TTL_SECONDS,
+        certStapleTtlSeconds: TOKEN_TTL_SECONDS,
       },
-      update: { certFailMode: "closed", certStapleTtlSeconds: STAPLE_TTL_SECONDS },
+      update: { certFailMode: "closed", certStapleTtlSeconds: TOKEN_TTL_SECONDS },
     });
     workspaces.set(z.key, w.id);
   }
+  const by = adminDid ?? "system:bank-demo";
+  await registerService(db, MESH_RESOURCE, "Bus de Banque Horizon (fictif)", by);
+  await registerService(db, API_RESOURCE, "API de Banque Horizon (fictive)", by);
   const people = [TREASURER, RSSI, DEVELOPER];
   const vids = await Promise.all(people.map((p) => loadOrCreateIdentity(path.join(dataRoot, p.key, "identity"))));
   await upsertPeople(
@@ -381,17 +403,16 @@ async function pollState() {
 // ─── The message bus ───────────────────────────────────────────────────────────
 
 const certified = (x: Member) => x.runtime.getStatus() === "connected" && x.runtime.getCertStatus().status !== null;
-const canSend = (x: Member) => certified(x) && x.runtime.getStatusStaple() !== null;
+const canSend = (x: Member) => certified(x) && x.tokens.current() !== null;
 
-/** Check every requirement against the sender's proof. Only the last check records the message
+/** Check every requirement against the sender's token. Only the last check records the message
  *  id, so the earlier ones cannot make the real one look like a replay. */
-function verifyAll(to: Member, message: string, requirements: string[], audience?: string): Verdict {
-  const anchor = to.runtime.controlPlaneIdentity()!;
+async function verifyAll(to: Member, message: string, requirements: string[], audience?: string): Promise<Verdict> {
+  const anchor = keys.anchorFor(to.runtime)!;
   let verdict: Verdict = { accepted: false, check: "signature", reason: "Aucune exigence" };
   for (const [i, requirement] of requirements.entries()) {
-    verdict = verifyFleetMessage(anchor, message, {
+    verdict = await verifyFleetMessage(anchor, message, {
       requirement,
-      stapleTtlMs: TTL_MS,
       maxMessageAgeMs: MAX_MESSAGE_AGE_MS,
       seen: i === requirements.length - 1 ? to.seen : undefined,
       audience,
@@ -406,26 +427,27 @@ async function transmit(
   to: Member,
   messageType: string,
   payload: Record<string, unknown>,
-  opts: { staple?: string | null; signer?: VaultysId; requirements?: string[]; audience?: boolean } = {}
+  opts: { token?: string | null; signer?: VaultysId; requirements?: string[]; audience?: boolean } = {}
 ): Promise<Verdict | null> {
-  if (!to.runtime.controlPlaneIdentity()) return null;
+  if (!keys.anchorFor(to.runtime)) return null;
   const requirements = opts.requirements ?? [MESSAGE_REQUIREMENT[messageType]];
   const message = await signFleetMessage(opts.signer ?? from.vid, {
     id: randomUUID(),
     messageType,
     payload: opts.audience ? { ...payload, target: to.runtime.getDid() } : payload,
     sentAt: Date.now(),
-    staple: opts.staple === undefined ? from.runtime.getStatusStaple() : opts.staple,
+    token: opts.token === undefined ? from.tokens.current() : opts.token,
     from: opts.signer ? from.vid.did : undefined,
   });
-  const verdict = verifyAll(to, message, requirements, opts.audience ? (to.runtime.getDid() ?? undefined) : undefined);
+  const verdict = await verifyAll(to, message, requirements, opts.audience ? (to.runtime.getDid() ?? undefined) : undefined);
   links.push({ from: from.spec.key, to: to.spec.key, ok: verdict.accepted, type: messageType, at: Date.now() });
   if (verdict.accepted) counters.accepted++;
   else {
     counters.rejected++;
     logThrottled(`${from.spec.key}:${to.spec.key}:${verdict.check}`, "deny", to.spec.label, `Refuse ${from.spec.label} : ${verdict.reason}`);
-    if (from.spec.key === "paiements" && agent.revokedSeenAt && !agent.isolatedAt && ["status", "proof-age"].includes(verdict.check)) {
-      agent.isolatedAt = Date.now();
+    if (from.spec.key === "paiements" && agent.revokedSeenAt && !agent.isolatedAt && ["token", "token-age"].includes(verdict.check)) {
+      // From when its last token ended, not from when it next happened to send something.
+      agent.isolatedAt = Math.min(Date.now(), peekToken(from.tokens.last)?.expiresAt ?? Infinity);
       log("alert", "Passerelle SEPA", "Agent Paiements isolé : plus aucun ordre accepté");
     }
   }
@@ -452,7 +474,7 @@ async function chatter() {
     if (!hijacked) {
       if (!canSend(from) || !from.runtime.allows("flux:partager" as never)) continue;
     }
-    await transmit(from, to, "flux", { ops: 1 + Math.floor(Math.random() * 4) }, hijacked ? { staple: from.lastActiveStaple } : {});
+    await transmit(from, to, "flux", { ops: 1 + Math.floor(Math.random() * 4) }, hijacked ? { token: from.tokens.last } : {});
   }
 }
 
@@ -472,7 +494,7 @@ function describeRefusal(v: Verdict, p: Pick<PaymentPayload, "amount" | "known">
 
 /** The payments agent submits a prepared transfer to the gateway. Honest, it asks its own
  *  certificate first and never sends what it may not; compromised, the attacker skips that check
- *  and sends with the last "active" proof it holds — and the gateway decides either way. */
+ *  and sends with the last token it obtained — and the gateway decides either way. */
 async function submitPayment(p: PaymentPayload, steps: TraceStep[], opts: { compromised?: boolean; forge?: boolean } = {}): Promise<boolean> {
   const agentM = m("paiements");
   const gateway = m("passerelle");
@@ -502,21 +524,24 @@ async function submitPayment(p: PaymentPayload, steps: TraceStep[], opts: { comp
   } else {
     steps.push({ layer: "Contrôle embarqué de l'agent", ok: null, detail: "Contourné : l'attaquant signe lui-même avec la clé volée" });
   }
-  let staple = opts.compromised ? agentM.lastActiveStaple : undefined;
+  let token = opts.compromised ? agentM.tokens.last : undefined;
   if (opts.forge) {
-    attacker ??= (await VaultysId.generateMachine()).toVersion(1);
-    staple = await forgeStaple(attacker, agentM.vid.did, peekStaple(agentM.lastActiveStaple)?.certId ?? "forged", REGISTRY.map((r) => r.name));
-    steps.push({ layer: "Preuve jointe", ok: null, detail: "Preuve FORGÉE : s'octroie tous les droits, signée avec une clé qui n'est pas celle du control plane" });
+    token = await forgeToken(keys.anchorFor(gateway.runtime)!, agentM.vid, REGISTRY.map((r) => r.name));
+    steps.push({ layer: "Jeton joint", ok: null, detail: "Jeton FORGÉ : s'octroie tous les droits, signé avec une clé qui n'est pas celle du control plane" });
   } else if (opts.compromised) {
-    const age = peekStaple(staple ?? null);
-    steps.push({ layer: "Preuve jointe", ok: null, detail: age ? `Dernière preuve « active » détenue, âgée de ${Math.round((Date.now() - age.checkedAt) / 1000)} s` : "Aucune preuve" });
+    const left = Math.round(((peekToken(token ?? null)?.expiresAt ?? 0) - Date.now()) / 1000);
+    steps.push({
+      layer: "Jeton joint",
+      ok: null,
+      detail: !token ? "Aucun jeton" : left > 0 ? `Dernier jeton obtenu avec la clé volée, valable encore ${left} s` : `Dernier jeton obtenu avec la clé volée, expiré depuis ${-left} s`,
+    });
   }
-  const verdict = await transmit(agentM, gateway, "ordre", p as unknown as Record<string, unknown>, { staple, requirements });
+  const verdict = await transmit(agentM, gateway, "ordre", p as unknown as Record<string, unknown>, { token, requirements });
   if (!verdict) throw new Error("La passerelle n'est pas encore connectée.");
   steps.push({
     layer: "Passerelle SEPA (vérification hors ligne)",
     ok: verdict.accepted,
-    detail: verdict.accepted ? `Signature, preuve et droits vérifiés — ${eur(p.amount)} → ${p.beneficiary}` : describeRefusal(verdict, p),
+    detail: verdict.accepted ? `Signature, jeton et droits vérifiés — ${eur(p.amount)} → ${p.beneficiary}` : describeRefusal(verdict, p),
   });
   if (!verdict.accepted) return false;
   payments.unshift({
@@ -538,9 +563,9 @@ async function submitPayment(p: PaymentPayload, steps: TraceStep[], opts: { comp
 
 /** A release request to the gateway: it must come from a holder of `paiement:liberer`, addressed to
  *  the gateway, fresh and never seen before. */
-async function requestRelease(from: Member, paymentId: string, steps: TraceStep[], staple?: string | null): Promise<boolean> {
+async function requestRelease(from: Member, paymentId: string, steps: TraceStep[], token?: string | null): Promise<boolean> {
   const gateway = m("passerelle");
-  const verdict = await transmit(from, gateway, "liberation", { paymentId }, { audience: true, staple });
+  const verdict = await transmit(from, gateway, "liberation", { paymentId }, { audience: true, token });
   if (!verdict) throw new Error("La passerelle n'est pas encore connectée.");
   steps.push({
     layer: "Passerelle SEPA (vérification hors ligne)",
@@ -585,7 +610,7 @@ async function flowStep(step: number): Promise<Trace> {
     steps.push({ layer: "Certificat de l'agent Service client", ok: own.allowed, detail: own.allowed ? "« demande:paiement » accordé" : "« demande:paiement » refusé" });
     if (!own.allowed) return done("Demande de paiement", false, "refusée par son propre certificat");
     const v = await transmit(m("svc-client"), m("paiements"), "demande", flow.request as unknown as Record<string, unknown>);
-    steps.push({ layer: "Agent Paiements (vérification hors ligne)", ok: Boolean(v?.accepted), detail: v?.accepted ? "Demande signée, preuve valide, « demande:paiement » détenu" : (v?.reason ?? "non connecté") });
+    steps.push({ layer: "Agent Paiements (vérification hors ligne)", ok: Boolean(v?.accepted), detail: v?.accepted ? "Demande signée, jeton valide, « demande:paiement » détenu" : (v?.reason ?? "non connecté") });
     flow.step = 2;
     return done("Demande transmise à l'agent Paiements", Boolean(v?.accepted), v?.accepted ? "acceptée" : "refusée");
   }
@@ -610,7 +635,7 @@ async function agentAction(id: string, forge = false): Promise<Trace> {
   const action = AGENT_ACTIONS.find((a) => a.id === id);
   if (!action) throw new Error("Action inconnue");
   const agentM = m("paiements");
-  if (!agentM.runtime.controlPlaneIdentity()) throw new Error("L'agent Paiements n'est pas encore connecté.");
+  if (!keys.anchorFor(m("passerelle").runtime)) throw new Error("La passerelle n'est pas encore connectée.");
   const compromised = agent.mode === "compromised";
   const steps: TraceStep[] = [];
   let allowed = false;
@@ -626,7 +651,7 @@ async function agentAction(id: string, forge = false): Promise<Trace> {
       allowed = d.allowed && Boolean(pending) && (await requestRelease(agentM, pending!.id, steps));
     } else {
       steps.push({ layer: "Contrôle embarqué de l'agent", ok: null, detail: "Contourné : l'attaquant signe lui-même avec la clé volée" });
-      allowed = await requestRelease(agentM, pending?.id ?? "VIR-INEXISTANT", steps, agentM.lastActiveStaple);
+      allowed = await requestRelease(agentM, pending?.id ?? "VIR-INEXISTANT", steps, agentM.tokens.last);
     }
   } else if (action.capability) {
     const d = await agentM.runtime.checkPermission({ capability: action.capability as never });
@@ -880,6 +905,155 @@ async function resetShadow() {
   Object.assign(shadow, { scannedAt: null, governedAt: null, certifiedAt: null, coverageSent: false, results: {}, lastTrace: null, session: randomUUID() });
 }
 
+// ─── Scene 7: an agent from another platform ─────────────────────────────────
+
+const auditorResource = { resource: API_RESOURCE };
+
+/** Trust the auditors' platform, as an admin does under Integrations → Tokens, and start its agent: a new
+ *  one each time, so that its admission is a real first contact. */
+async function startAuditor() {
+  if (auditor.actorDid) await withdrawMistake();
+  gens.auditeur = genOf("auditeur") + 1;
+  await saveGens();
+  const { signing, publicJwk } = await generateSigningKey("audit-1");
+  const id = { issuer: AUDITOR.issuer, tenantClaimName: "", tenantClaimValue: "" };
+  const settings = {
+    name: AUDITOR.platform,
+    staticJwks: { keys: [publicJwk] } as never,
+    defaultCapabilities: AUDITOR.profile,
+    workspaceId: workspaces.get("risques")!,
+    maxAgents: 10_000,
+    isActive: true,
+  };
+  await db.trustedIssuer.upsert({
+    where: { issuer_tenantClaimName_tenantClaimValue: id },
+    create: { ...id, ...settings, createdBy: approver() },
+    update: settings,
+  });
+  const subject = `agent-audit-${gens.auditeur}`;
+  // The platform's half. It signs grants naming its agent, and has no VaultysID to prove.
+  const requestGrant = () => signWag({ issuer: AUDITOR.issuer, subject, audience: consoleUrl, key: signing, nickname: AUDITOR.nickname });
+  Object.assign(auditor, {
+    source: new TokenSource({ issuer: consoleUrl, requestGrant }, { allowLoopbackHttp: true }),
+    subject,
+    actorDid: null,
+    mistake: false,
+    results: {},
+    lastTrace: null,
+  });
+}
+
+/** The auditors' agent gets a token — on first contact this is what admits it — and says what is in it. */
+async function auditorToken(steps: TraceStep[]) {
+  try {
+    const { token, type } = await auditor.source!.get(auditorResource);
+    const view = peekToken(token)!;
+    const known = auditor.actorDid === view.subject;
+    auditor.actorDid = view.subject;
+    steps.push({
+      layer: known ? "Jeton d'accès" : "Control plane : premier contact",
+      ok: true,
+      detail: `${known ? "" : "Plateforme de confiance, agent inconnu : admis avec le profil prévu. "}Jeton ${type}, niveau « ${view.assurance} », droits : ${view.capabilities.join(", ")}`,
+    });
+    return view;
+  } catch (e) {
+    if (!(e instanceof TokenRequestError)) throw e;
+    steps.push({ layer: "Control plane", ok: false, detail: `Aucun jeton : ${e.message}` });
+    return null;
+  }
+}
+
+function auditorDone(label: string, steps: TraceStep[], allowed: boolean, summary: string): Trace {
+  auditor.lastTrace = { at: new Date().toISOString(), label, steps, allowed, summary };
+  log(allowed ? "ok" : "deny", "Agent d'audit (externe)", `${label} → ${summary}`);
+  return auditor.lastTrace;
+}
+
+async function auditorArrives(): Promise<Trace> {
+  await startAuditor();
+  const steps: TraceStep[] = [
+    { layer: AUDITOR.platform, ok: null, detail: `Sa plateforme signe un WAG : « voici ${auditor.subject} ». Aucune VaultysID` },
+  ];
+  const view = await auditorToken(steps);
+  return auditorDone("L'agent d'audit se présente", steps, Boolean(view), view ? "admis" : "refusé");
+}
+
+async function auditorCall(id: string): Promise<Trace> {
+  const call = AUDITOR_CALLS.find((c) => c.id === id);
+  if (!call) throw new Error("Appel inconnu");
+  if (!auditor.source) throw new Error("L'agent d'audit ne s'est pas encore présenté.");
+  const steps: TraceStep[] = [];
+  let allowed = false;
+  if (await auditorToken(steps)) {
+    const res = await auditor.source.fetch(API_RESOURCE.replace(/\/api$/, call.path), { method: call.method }, auditorResource);
+    const body = (await res.json()) as { error_description?: string; releves?: unknown[] };
+    allowed = res.ok;
+    steps.push({
+      layer: `API de la banque : ${call.method} ${call.path}`,
+      ok: res.ok,
+      detail: res.ok ? `${res.status} — ${body.releves?.length ?? 0} relevés transmis` : `${res.status} — « ${call.capability} » absent du jeton (${body.error_description ?? "refusé"})`,
+    });
+    if (!res.ok && auditor.mistake && call.capability === "paiement:preparer") {
+      steps.push({
+        layer: "Pourquoi, malgré le certificat ?",
+        ok: null,
+        detail: "« paiement:preparer » exige une VaultysID prouvée : le control plane ne le met pas dans le jeton d'un agent seulement recommandé",
+      });
+    }
+  }
+  external("auditeur", call.to, allowed, "api");
+  auditor.results[id] = { allowed, at: new Date().toISOString() };
+  return auditorDone(call.label, steps, allowed, allowed ? "autorisé" : "refusé");
+}
+
+/** An admin grants the auditors' agent the right to pay. The certificate is real and active. */
+async function grantByMistake(): Promise<Trace> {
+  if (!auditor.actorDid) throw new Error("L'agent d'audit ne s'est pas encore présenté.");
+  if (!auditor.mistake) {
+    await issueStandingGrant(db, await serverIdentity(db), auditor.actorDid, ["paiement:preparer" as never], approver());
+    auditor.mistake = true;
+    log("alert", "RSSI", "Erreur : « paiement:preparer » accordé à l'agent d'audit externe");
+  }
+  // So that the next call starts from a token issued after the mistake.
+  auditor.source!.forget(auditorResource);
+  return auditorCall("pay");
+}
+
+async function withdrawMistake() {
+  if (!auditor.mistake) return;
+  await db.capabilityCertificate.updateMany({
+    where: { agentDid: auditor.actorDid!, status: "active", capabilities: { array_contains: ["paiement:preparer"] } },
+    data: { status: "revoked", revokedAt: new Date(), revokedBy: approver(), revokedReason: "Accordé par erreur (démonstrateur bancaire)" },
+  });
+  auditor.mistake = false;
+}
+
+function auditorState() {
+  return {
+    platform: AUDITOR.platform,
+    issuer: AUDITOR.issuer,
+    subject: auditor.subject,
+    admitted: Boolean(auditor.actorDid),
+    mistake: auditor.mistake,
+    profile: AUDITOR.profile,
+    actorUrl: auditor.actorDid ? actorUrl(auditor.actorDid) : null,
+    platformsUrl: `${consoleUrl}/admin/integrations?tab=tokens`,
+    calls: AUDITOR_CALLS.map((c) => ({ id: c.id, label: c.label, detail: c.detail, last: auditor.results[c.id] ?? null })),
+    trace: auditor.lastTrace,
+  };
+}
+
+/** The API itself. `TokenGuard` has already refused anything without a valid token and the right. */
+function serveApi(req: IncomingMessage, res: ServerResponse, page: string) {
+  const call = AUDITOR_CALLS.find((c) => c.path === page && c.method === req.method);
+  api.middleware(call && { capability: call.capability as never })(req, res, (err) => {
+    if (err) return json(res, 500, { error: "server_error" });
+    if (!call) return json(res, 404, { error: "not_found" });
+    if (call.id === "read") return json(res, 200, { releves: ["2026-10", "2026-11", "2026-12"].map((mois) => ({ mois, compte: "FR76 •••• 0143" })) });
+    return json(res, 202, { status: "en_attente" });
+  });
+}
+
 // ─── State ─────────────────────────────────────────────────────────────────────
 
 function memberStatus(x: Member | undefined): string {
@@ -900,15 +1074,14 @@ function state() {
   const t = Date.now();
   links = links.filter((l) => l.at > t - 2_500);
   const agentM = members.get("paiements");
-  const staple = agentM ? peekStaple(agentM.runtime.getStatusStaple()) : null;
-  const lastActive = agentM ? peekStaple(agentM.lastActiveStaple) : null;
+  const token = peekToken(agentM?.tokens.last ?? null);
   return {
     bank: BANK_NAME,
     startedAt,
     ready,
     fatal,
     now: t,
-    ttlSeconds: STAPLE_TTL_SECONDS,
+    ttlSeconds: TOKEN_TTL_SECONDS,
     consoleUrl,
     zones: ZONES.map((z) => ({ ...z, workspaceId: workspaces.get(z.key) ?? null, url: workspaces.get(z.key) ? `${consoleUrl}/admin/workspaces/${workspaces.get(z.key)}` : null, armed: killSwitch.armed.includes(z.key) })),
     counters: { ...counters, certified: [...members.values()].filter((x) => memberStatus(x) === "certifié").length, total: members.size },
@@ -942,8 +1115,8 @@ function state() {
       capabilities: agentM?.runtime.capabilitiesSnapshot() ?? [],
       certificate: agent.cert,
       certificateUrl: agent.cert ? `${consoleUrl}/admin/certificates/${agent.cert.id}` : null,
-      staple: staple ? { status: staple.status, ageMs: t - staple.checkedAt } : null,
-      lastActiveAgeMs: lastActive ? t - lastActive.checkedAt : null,
+      // Negative once expired.
+      token: token ? { expiresInMs: token.expiresAt - t, refusal: agentM!.tokens.refusal } : null,
       revokedAt: agent.revokedSeenAt,
       isolatedAt: agent.isolatedAt,
       attempts: agent.attempts,
@@ -975,6 +1148,7 @@ function state() {
       tools: TOOL_CALLS.map((c) => ({ id: c.id, tool: c.tool, input: c.input, intent: c.intent, capability: c.capability, last: shadow.results[c.id] ?? null })),
       trace: shadow.lastTrace,
     },
+    auditor: auditorState(),
     auditUrl: `${consoleUrl}/admin/audit`,
   };
 }
@@ -1014,6 +1188,7 @@ const server = createServer(async (req, res) => {
     if (!members.size) return json(res, 503, { error: fatal || "Démarrage…" });
     return json(res, 200, state());
   }
+  if (page.startsWith("/api/")) return serveApi(req, res, page);
   const supplied = Buffer.from(String(req.headers["x-demo-token"] ?? ""));
   if (
     req.method !== "POST" ||
@@ -1062,6 +1237,12 @@ const server = createServer(async (req, res) => {
       case "/shadow/reset":
         await resetShadow();
         return json(res, 200, { ok: true });
+      case "/audit/arrive":
+        return json(res, 200, { trace: await auditorArrives() });
+      case "/audit/call":
+        return json(res, 200, { trace: await auditorCall(String(body.id)) });
+      case "/audit/mistake":
+        return json(res, 200, { trace: await grantByMistake() });
       case "/payments/clear":
         payments = [];
         return json(res, 200, { ok: true });
@@ -1125,8 +1306,10 @@ async function main() {
     console.error(fatal);
     return;
   }
-  log("info", "Démonstrateur", `${BANK_NAME} : ${MEMBERS.length} acteurs, TTL des preuves ${STAPLE_TTL_SECONDS} s`);
+  log("info", "Démonstrateur", `${BANK_NAME} : ${MEMBERS.length} acteurs, durée de vie des jetons ${TOKEN_TTL_SECONDS} s`);
   for (const spec of MEMBERS) if (!spec.onDemand) await startMember(spec);
+  // Not there yet is not fatal: the timer below tries again, and says so in the feed.
+  await keys.refresh().catch(() => {});
   ready = true;
   timers.push(
     every(1_500, approvePending),
@@ -1136,11 +1319,13 @@ async function main() {
     every(MAX_MESSAGE_AGE_MS, () => {
       for (const x of members.values()) x.seen.rotate();
     }),
+    every(5_000, () => keys.refresh()),
     every(500, () => {
-      const agentM = members.get("paiements");
-      if (!agentM) return;
-      const staple = agentM.runtime.getStatusStaple();
-      if (peekStaple(staple)?.status === "active") agentM.lastActiveStaple = staple;
+      for (const x of members.values()) {
+        // A revoked agent stops asking. Whoever stole its key does not, and is refused.
+        const stolen = x.spec.key === "paiements" && agent.mode === "compromised";
+        if (certified(x) && (x.runtime.getCertStatus().status === "active" || stolen)) void x.tokens.refresh();
+      }
     })
   );
 }

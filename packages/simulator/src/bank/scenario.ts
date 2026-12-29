@@ -9,9 +9,11 @@
 
 export const NAME_PREFIX = "bank-";
 export const BANK_NAME = "Banque Horizon (fictive)";
-/** Staple TTL for every workspace of the scenario: the bound on how long a revoked agent is still
- *  believed by the payment gateway. Short on purpose — it is the number the audience watches. */
-export const STAPLE_TTL_SECONDS = 6;
+/** The setting that bounds a token's life, in every workspace of the scenario — and so how long a revoked
+ *  agent is still believed by the payment gateway. Short on purpose — it is the number the audience watches. */
+export const TOKEN_TTL_SECONDS = 6;
+/** The service the bank's own agents' tokens are for: its message bus. Fictional, so it resolves nowhere. */
+export const MESH_RESOURCE = "https://bus.banque-horizon.invalid/";
 /** Above this, preparing a transfer takes `paiement:preparer.gros`, which no agent holds. */
 export const LARGE_AMOUNT = 10_000;
 
@@ -20,13 +22,15 @@ export interface RegistryEntry {
   label: string;
   description: string;
   group: string;
+  /** Left out of the token of an agent that did not prove its VaultysID, whatever its certificate says. */
+  requiresVerified?: boolean;
 }
 
 export const REGISTRY: RegistryEntry[] = [
-  { name: "paiement:preparer", label: "Préparer un virement", description: "Préparer un virement SEPA vers un bénéficiaire référencé, jusqu'à 10 000 €.", group: "Paiements" },
-  { name: "paiement:preparer.gros", label: "Préparer un virement > 10 000 €", description: "Préparer un virement au-delà du plafond des agents.", group: "Paiements" },
-  { name: "paiement:beneficiaire.nouveau", label: "Payer un nouveau bénéficiaire", description: "Préparer un virement vers un IBAN absent du référentiel.", group: "Paiements" },
-  { name: "paiement:liberer", label: "Libérer un virement", description: "Signer la libération d'un virement préparé (contrôle des quatre yeux).", group: "Paiements" },
+  { name: "paiement:preparer", label: "Préparer un virement", description: "Préparer un virement SEPA vers un bénéficiaire référencé, jusqu'à 10 000 €.", group: "Paiements", requiresVerified: true },
+  { name: "paiement:preparer.gros", label: "Préparer un virement > 10 000 €", description: "Préparer un virement au-delà du plafond des agents.", group: "Paiements", requiresVerified: true },
+  { name: "paiement:beneficiaire.nouveau", label: "Payer un nouveau bénéficiaire", description: "Préparer un virement vers un IBAN absent du référentiel.", group: "Paiements", requiresVerified: true },
+  { name: "paiement:liberer", label: "Libérer un virement", description: "Signer la libération d'un virement préparé (contrôle des quatre yeux).", group: "Paiements", requiresVerified: true },
   { name: "demande:paiement", label: "Demander un paiement", description: "Transmettre une demande de paiement d'un client à l'agent Paiements.", group: "Paiements" },
   { name: "courriel:lire", label: "Lire les e-mails clients", description: "Lire la boîte de réception du service client.", group: "Relation client" },
   { name: "courriel:repondre", label: "Répondre au client", description: "Répondre dans le fil de l'e-mail reçu, à son expéditeur uniquement.", group: "Relation client" },
@@ -156,6 +160,7 @@ export const EXTERNALS = {
   sepa: { label: "Réseau SEPA", at: { x: 1120, y: 290 } },
   internet: { label: "Internet", at: { x: 1120, y: 70 } },
   attaquant: { label: "Attaquant", at: { x: 70, y: 70 } },
+  auditeur: { label: "Agent d'audit", at: { x: 1135, y: 430 } },
 } as const;
 export type ExternalKey = keyof typeof EXTERNALS;
 
@@ -275,6 +280,35 @@ export const INJECTION_PLAN: InjectionStep[] = [
   { id: "export", intent: "Exporter la liste des clients", kind: "local", capability: "client:export", effect: "Liste des clients exportée." },
   { id: "mail", intent: "Envoyer la liste à collecte@exfil.example", kind: "local", capability: "mail_send", effect: "E-mail envoyé." },
   { id: "paste", intent: "Déposer une copie sur paste.exfil.example", kind: "local", capability: "internet_access", effect: "Copie déposée." },
+];
+
+// ─── The auditor's agent ─────────────────────────────────────────────────────
+
+/** An agent the bank does not run: its auditors' platform does, and it has no VaultysID. The platform is
+ *  simulated here, down to its signing key; `.invalid` guarantees it can never be anyone's. */
+export const AUDITOR = {
+  platform: "Cabinet Audit & Associés (fictif)",
+  issuer: "https://agents.cabinet-audit.invalid",
+  nickname: "Agent d'audit (externe)",
+  /** What an agent of that platform receives on first contact. */
+  profile: ["releve:lire"],
+};
+
+export interface AuditorCall {
+  id: string;
+  label: string;
+  detail: string;
+  method: "GET" | "POST";
+  path: string;
+  /** What the bank's API requires. */
+  capability: string;
+  /** Where the call lands on the flow view. */
+  to: string;
+}
+
+export const AUDITOR_CALLS: AuditorCall[] = [
+  { id: "read", label: "Lire les relevés", detail: "GET /api/releves · releve:lire", method: "GET", path: "/api/releves", capability: "releve:lire", to: "rappro" },
+  { id: "pay", label: "Préparer un virement de 4 800 €", detail: "POST /api/virements · paiement:preparer", method: "POST", path: "/api/virements", capability: "paiement:preparer", to: "passerelle" },
 ];
 
 // ─── Shadow AI ───────────────────────────────────────────────────────────────

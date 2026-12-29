@@ -107,8 +107,8 @@ simulator demo. `docker/video.env` is the single source of truth (`stack.ts` par
   intro and outro: the 3D fleet; mission prep — a new drone approved on screen, then a new pilot
   enrolled through a real invitation opened on a "tablet" (a second browser, landing on their
   portal); an order allowed and one refused by the aerial drone's certificate, then the ground
-  drone's own; a movement-only field pilot; the radio attacker rejected (and attacking the whole
-  fleet on the map); the compromised drone believed within its rights and refused beyond them; the
+  drone's own; a movement-only field pilot; the radio attacker rejected (its orders, then the
+  drone's WAG it stole), and attacking the whole fleet on the map; the compromised drone believed within its rights and refused beyond them; the
   revocation and its isolation countdown. See below: it is not filmed like the others.
 
 ## The ECW demonstrator video (`ecw-demo/`): its own config, not the video stack

@@ -128,6 +128,7 @@
         ["stolen", "Clé volée"],
         ["ks", "Kill switch"],
         ["shadow", "IA fantôme"],
+        ["audit", "Agent externe"],
       ];
       let tab = (() => { try { return localStorage.getItem("bank-tab") || "flow"; } catch { return "flow"; } })();
       let S = null;
@@ -247,15 +248,16 @@
                 ${btn("/agent/action", { id: "small" }, "Virement 4 800 € → Durand SARL", "Dans ses droits", a.actions.find((x) => x.id === "small").last ? (a.actions.find((x) => x.id === "small").last.allowed ? "ok" : "no") : "")}
                 ${btn("/agent/action", { id: "large" }, "Virement 250 000 €", "Au-delà du plafond")}
                 ${btn("/agent/action", { id: "release" }, "Libérer lui-même", "Sans la trésorière")}
-                ${btn("/agent/action", { id: "large", forge: true }, "Forger une preuve « tous droits »", "Signée avec sa propre clé")}
+                ${btn("/agent/action", { id: "large", forge: true }, "Forger un jeton « tous droits »", "Signée avec sa propre clé")}
               </div>
               <div class="card" style="margin-top:16px"><h3>Révocation</h3>
                 <dl class="kv">
                   <dt>Certificat</dt><dd>${esc(a.certificate?.status ?? "—")}</dd>
-                  <dt>Dernière preuve active</dt><dd>${a.lastActiveAgeMs != null ? Math.round(a.lastActiveAgeMs / 1000) + " s" : "—"}</dd>
+                  <dt>Dernier jeton obtenu</dt><dd>${!a.token ? "—" : a.token.expiresInMs > 0 ? `expire dans ${Math.ceil(a.token.expiresInMs / 1000)} s` : "expiré"}</dd>
+                  <dt>Nouveau jeton</dt><dd>${a.token?.refusal && a.revokedAt ? "refusé par le control plane" : "—"}</dd>
                   <dt>Tentatives de l'attaquant</dt><dd>${a.attempts} (${a.acceptedWhileCompromised} acceptées)</dd>
                 </dl>
-                ${a.revokedAt ? (a.isolatedAt ? `<p class="pill ok" style="margin-top:12px">Isolé en ${((a.isolatedAt - a.revokedAt) / 1000).toFixed(1)} s — la passerelle refuse tout</p>` : `<div style="margin-top:12px"><div class="note">Au plus, avant que la passerelle refuse :</div><div class="countdown">${left} s</div></div>`) : '<p class="note" style="margin:10px 0 0">TTL des preuves : ' + S.ttlSeconds + " s. C'est la borne maximale entre la révocation et l'isolement.</p>"}
+                ${a.revokedAt ? (a.isolatedAt ? `<p class="pill ok" style="margin-top:12px">Isolé en ${((a.isolatedAt - a.revokedAt) / 1000).toFixed(1)} s — la passerelle refuse tout</p>` : `<div style="margin-top:12px"><div class="note">Au plus, avant que la passerelle refuse :</div><div class="countdown">${left} s</div></div>`) : '<p class="note" style="margin:10px 0 0">Durée de vie des jetons : ' + S.ttlSeconds + " s. C'est la borne maximale entre la révocation et l'isolement.</p>"}
               </div>
               ${payments()}`,
             side: traceHtml(a.trace),
@@ -299,6 +301,30 @@
                 ${governed ? `<p class="note" style="margin:12px 0 8px">Appels d'outils de Claude Code — chacun décidé avant exécution :</p><div class="grid">${s.tools.map((t) => btn("/shadow/tool", { id: t.id }, `${esc(t.tool)} <span style="font-weight:400">${esc(t.input)}</span>`, esc(t.intent), t.last ? (t.last.allowed ? "ok" : "no") : "")).join("")}</div>` : '<p class="note">En attente du certificat…</p>'}
               </div>` : ""}`,
             side: traceHtml(s.trace, s.governedAt ? "Lancez un appel d'outil." : "Scannez le poste, puis mettez Claude Code sous contrôle."),
+          };
+        },
+        audit() {
+          const a = S.auditor;
+          return {
+            main: `<h1>L'agent d'une autre entreprise</h1>
+              <p class="lead">Les auditeurs de la banque envoient leur propre agent IA, hébergé sur <b>leur</b> plateforme. Il n'a pas de VaultysID. La banque fait confiance à la plateforme, qui le recommande : il peut lire, jamais payer.</p>
+              <div class="row" style="margin-bottom:16px">
+                ${btn("/audit/arrive", {}, a.admitted ? "Nouvel agent d'audit" : "1. L'agent se présente", "Avec un WAG signé par sa plateforme", a.admitted ? "" : "primary")}
+              </div>
+              <div class="card"><h3>${esc(a.platform)}</h3>
+                <dl class="kv">
+                  <dt>Émetteur de confiance</dt><dd>${esc(a.issuer)}</dd>
+                  <dt>Agent</dt><dd>${a.admitted ? `${esc(a.subject)} · <a href="${a.actorUrl}" target="_blank" rel="noopener">voir l'acteur ↗</a>` : "inconnu de la banque"}</dd>
+                  <dt>Clé prouvée</dt><dd>non — seulement recommandé (« vouched »)</dd>
+                  <dt>Profil à l'arrivée</dt><dd>${a.profile.map(esc).join(", ")}</dd>
+                </dl>
+                <p class="note" style="margin:10px 0 0"><a href="${a.platformsUrl}" target="_blank" rel="noopener">Plateformes de confiance dans la console ↗</a></p></div>
+              ${a.admitted ? `<div class="grid">
+                ${a.calls.map((c, i) => btn("/audit/call", { id: c.id }, `${i + 2}. ${esc(c.label)}`, esc(c.detail), c.last ? (c.last.allowed ? "ok" : "no") : "")).join("")}
+                ${btn("/audit/mistake", {}, "4. Lui accorder le paiement par erreur, et réessayer", "Un vrai certificat, signé et actif", "danger")}
+              </div>
+              <p class="note" style="margin-top:14px">Les appels passent par une vraie API HTTP protégée par le SDK. <code>paiement:*</code> est marqué « exige une VaultysID prouvée » dans le registre : même un certificat accordé par erreur n'arrive pas dans le jeton d'un agent seulement recommandé.</p>` : ""}`,
+            side: traceHtml(a.trace, a.admitted ? "Lancez un appel." : "Faites arriver l'agent d'audit."),
           };
         },
       };

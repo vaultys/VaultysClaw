@@ -21,6 +21,8 @@
     "@vaultys/id": "3.0.0-beta9.3",
     "@vaultysclaw/policy": "workspace:*",
     "@vaultysclaw/sdk": "workspace:*",
+    "@vaultysclaw/trust": "workspace:*",
+    "@vaultysclaw/wag": "workspace:*",
     "pg": "^8.21.0",
     "three": "^0.186.0",
     "@vaultysclaw/controlplane": "workspace:*"

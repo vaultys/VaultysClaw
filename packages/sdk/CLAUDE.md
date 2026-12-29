@@ -51,7 +51,8 @@ package. An unbound operation, an ungranted capability, and an unreachable contr
 verified for the current certificate, and `controlPlaneIdentity()` the control plane key from the
 handshake. An Actor attaches the first to what it sends; a peer checks it with
 `verifyCertStatusResponseCert` against its own `controlPlaneIdentity()` and a TTL — no shared secret
-and no round trip (see `packages/simulator/src/ecw/mesh.ts`).
+and no round trip. New code attaches an access token bound to its VaultysID instead (below); the
+demonstrators do (`packages/simulator/src/ecw/mesh.ts`).
 
 ## Tokens
 

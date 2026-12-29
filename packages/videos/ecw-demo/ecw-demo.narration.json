@@ -80,6 +80,10 @@
       "fr": "Un tiers écoute la radio et se fait passer pour le C2. Sans la clé du C2, ses ordres sont rejetés, même rejoués.",
       "en": "A third party listens to the radio and poses as the C2. Without the C2's key, its orders are rejected, even when replayed."
     },
+    "stolenGrant": {
+      "fr": "Il vole aussi une vraie demande de jeton du drone. Inutile : il faut prouver la clé, et le control plane ne lui remet rien.",
+      "en": "It also steals a genuine token request from the drone. Useless: the key must be proven, and the control plane gives it nothing."
+    },
     "radioFleet": {
       "fr": "Il s'en prend à toute la flotte. Chaque drone rejette ses ordres, seul, sans rien demander à personne.",
       "en": "It goes after the whole fleet. Every drone rejects its orders on its own, without asking anyone."

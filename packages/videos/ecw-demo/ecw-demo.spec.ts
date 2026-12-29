@@ -21,7 +21,7 @@ type Console = {
   flight: string;
   mode: string;
   revokedAt: number | null;
-  staple: { status: string } | null;
+  token: { expiresInMs: number } | null;
   pending: { inConsole: boolean } | null;
 };
 type State = {
@@ -63,7 +63,7 @@ async function cleanSlate(api: APIRequestContext) {
   await expect
     .poll(async () => {
       const s = await state();
-      const drones = DRONES.every((k) => s.consoles[k].status === "certifié" && s.consoles[k].staple?.status === "active");
+      const drones = DRONES.every((k) => s.consoles[k].status === "certifié" && (s.consoles[k].token?.expiresInMs ?? 0) > 0);
       return drones && s.enrolment.drone.runtime === "pending_approval";
     }, { timeout: 60_000, intervals: [1000] })
     .toBe(true);
@@ -198,6 +198,14 @@ defineVideo(
       await demo.pause(600);
       await demo.hover(page.locator("#trace"));
       await radio;
+
+      // Its genuine grant, stolen: refused by the real token endpoint, bare and with the thief's own key.
+      const stolen = demo.say("stolenGrant");
+      await demo.pause(800);
+      await demo.click(page.locator('#attack-actions .act[data-steal="1"]'));
+      await expect(page.locator("#trace")).toContainText("WAG volé inutilisable");
+      await demo.hover(page.locator("#trace"));
+      await stolen;
 
       // Meanwhile, it attacks every drone in range: shields on the map.
       await toFleet();

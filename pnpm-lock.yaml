@@ -312,6 +312,12 @@ importers:
       '@vaultysclaw/sdk':
         specifier: workspace:*
         version: link:../sdk
+      '@vaultysclaw/trust':
+        specifier: workspace:*
+        version: link:../trust
+      '@vaultysclaw/wag':
+        specifier: workspace:*
+        version: link:../wag
       pg:
         specifier: ^8.21.0
         version: 8.21.0

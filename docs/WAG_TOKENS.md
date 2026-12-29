@@ -1,7 +1,7 @@
 # WAG Tokens with a VaultysID Proof — Design
 
 **Status:** the token library (`packages/wag`, `sdk-go/wag`), the control plane (`lib/oauth/`), token
-exchange and both SDKs are implemented; the demos, the sensor and the hooks are not migrated. Pinned to
+exchange, both SDKs and the demonstrators are implemented; the sensor and the hooks are not migrated. Pinned to
 [`draft-carleton-workload-authz-grant-02`](https://www.ietf.org/archive/id/draft-carleton-workload-authz-grant-02.txt)
 (2 November 2026), an individual Internet-Draft that may change or be withdrawn.
 
@@ -389,10 +389,10 @@ An equivalence suite runs `permission-vectors.json` through *ledger → token �
 ## 12. Migration
 
 1. Tokens are added next to today's formats. Nothing is removed.
-2. Demonstrators switch: `ecw/mesh.ts` replaces the staple with an access token. The checks map as
-   follows.
+2. Demonstrators switch (done): `ecw/mesh.ts` replaced the staple with an access token. The checks map
+   as follows.
 
-| Today | With tokens |
+| With a staple | With tokens |
 |---|---|
 | `proof-signature` | token signature |
 | `proof-subject` | `cnf.vid` matches the message's signer |

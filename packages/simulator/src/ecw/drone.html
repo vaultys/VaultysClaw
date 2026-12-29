@@ -75,7 +75,7 @@
       .status.hijack { color: var(--warn); }
       .proof { font-size: 13px; color: var(--text-2); text-align: right; }
       .proof b { color: var(--text); font-weight: 500; }
-      .proof #staple { font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
+      .proof #token { font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
       .bar { height: 4px; background: var(--raised); border-radius: 2px; overflow: hidden; margin: 8px 0 8px auto; width: 192px; }
       .bar i { display: block; height: 100%; background: var(--ok); transition: width 0.5s linear; }
       .trust { font-size: 14px; font-weight: 500; }
@@ -266,8 +266,8 @@
         <span class="seal status wait" id="status">…</span>
       </div>
       <div class="proof">
-        <b>Preuve de statut</b> · <span id="staple">–</span>
-        <div class="bar"><i id="stapleBar" style="width: 0"></i></div>
+        <b>Jeton d'accès</b> · <span id="token">–</span>
+        <div class="bar"><i id="tokenBar" style="width: 0"></i></div>
         <span class="trust" id="trust">–</span>
       </div>
     </section>
@@ -455,7 +455,7 @@
         const hints = [];
         if (who === "pilot") hints.push(yn(a.pilotCan, "pilote"));
         if (who !== "none" && who !== "forged") hints.push(yn(a.granted, "drone"));
-        return `<button class="act ${cls}" data-id="${esc(a.id)}" ${extra.forge ? 'data-forge="1"' : ""} ${extra.replay ? 'data-replay="1"' : ""}>
+        return `<button class="act ${cls}" data-id="${esc(a.id)}" ${extra.forge ? 'data-forge="1"' : ""} ${extra.replay ? 'data-replay="1"' : ""} ${extra.steal ? 'data-steal="1"' : ""}>
           <b>${esc(extra.label || a.label)}</b><code>${esc(extra.code || a.capability)}</code>
           ${hints.length ? `<span class="hint">${hints.join(" · ")}</span>` : ""}
           <span class="res">${last ? (last.allowed ? `${ic("check")}Exécuté` : `${ic("ban")}Refusé`) : ""}</span>
@@ -500,7 +500,7 @@
             state: st(approved, asked && !approved),
             action: `<button class="go" id="enroll-approve" ${asked && !approved ? "" : "disabled"}>Approuver avec ce profil</button>`,
           },
-          { title: "Certificat remis par échange signé", detail: done ? "Certificat reçu, preuve de statut active" : approved ? "Échange en cours…" : "", state: st(done, approved && !done) },
+          { title: "Certificat remis par échange signé", detail: done ? "Certificat reçu, jeton d'accès obtenu" : approved ? "Échange en cours…" : "", state: st(done, approved && !done) },
         ]);
         document.getElementById("enroll-ready").classList.toggle("on", done);
 
@@ -561,23 +561,23 @@
         const st = document.getElementById("status");
         st.textContent = compromised ? "compromis" : sp.status;
         st.className = "seal status " + (compromised ? "hijack" : sp.status === "certifié" ? "good" : bad ? "bad" : "wait");
-        if (sp.staple) {
-          const left = Math.max(0, s.ttlSeconds * 1000 - sp.staple.ageMs);
-          document.getElementById("staple").textContent = sp.staple.status === "active" ? `active · ${secs(sp.staple.ageMs)}` : "révoquée";
-          const bar = document.getElementById("stapleBar");
-          bar.style.width = (100 * left) / (s.ttlSeconds * 1000) + "%";
-          bar.style.background = sp.staple.status === "active" ? "var(--ok)" : "var(--deny)";
+        const left = sp.token ? sp.token.expiresInMs : 0;
+        const bar = document.getElementById("tokenBar");
+        if (sp.token) {
+          document.getElementById("token").textContent = left > 0 ? `expire dans ${secs(left)}` : `expiré depuis ${secs(-left)}`;
+          bar.style.width = Math.max(0, Math.min(100, left / (s.ttlSeconds * 10))) + "%";
+          bar.style.background = sp.token.refusal ? "var(--deny)" : "var(--ok)";
         } else {
-          // A new identity has no certificate yet, so no proof: never show the previous one's.
-          document.getElementById("staple").textContent = sp.pending || !sp.capabilities.length ? "aucune — pas encore de certificat" : "première vérification en cours…";
-          document.getElementById("stapleBar").style.width = "0";
+          // A new identity has no certificate yet, so no token: never show the previous one's.
+          document.getElementById("token").textContent = sp.pending || !sp.capabilities.length ? "aucun — pas encore de certificat" : "premier jeton en cours…";
+          bar.style.width = "0";
         }
         const recent = s.links.filter((l) => l.from === sp.key && l.type !== "command");
         const trust = document.getElementById("trust");
         if (sp.isolatedAt) {
           trust.textContent = "Isolé de la flotte";
           trust.style.color = "var(--deny)";
-        } else if (sp.pending || !sp.staple) {
+        } else if (sp.pending || !sp.token) {
           trust.textContent = "Pas encore dans la flotte";
           trust.style.color = "var(--muted)";
         } else if (recent.length) {
@@ -614,11 +614,13 @@
         const attackMode = sp.mode === "compromised" ? "compromised" : "radio";
         document.querySelectorAll(".switch button").forEach((b) => b.classList.toggle("on", b.dataset.mode === attackMode && TAB_OF_MODE[sp.mode] === "attack"));
         const order = sp.actions.find((a) => a.id === "order");
+        // Not once inside the drone: that attacker holds the key, so it has no grant to steal.
+        const steal = attackMode !== "radio" ? "" : button({ ...order, id: "steal", last: null }, attackMode, "none", { evil: true, steal: true, label: `Voler le WAG de ${sp.label}`, code: "demande de jeton authentique, interceptée" });
         const extra =
           attackMode === "radio"
             ? button({ ...order, id: "replay", last: null }, attackMode, "none", { evil: true, replay: true, label: "Rejouer un ordre capturé", code: sp.capturedCommand ? "ordre C2 authentique enregistré" : "aucun ordre capturé" })
-            : button({ ...order, last: null }, attackMode, "none", { evil: true, forge: true, label: "Forger une preuve, ordonner à RAPACE-03", code: "preuve auto-signée « toutes capacités »" });
-        set("attack-actions", grid(sp.actions, attackMode, attackMode === "radio" ? "forged" : "drone") + `<div class="group">Attaques</div><div class="actions">${extra}</div>`);
+            : button({ ...order, last: null }, attackMode, "none", { evil: true, forge: true, label: "Forger un jeton, ordonner à RAPACE-03", code: "jeton auto-signé « toutes capacités »" });
+        set("attack-actions", grid(sp.actions, attackMode, attackMode === "radio" ? "forged" : "drone") + `<div class="group">Attaques</div><div class="actions">${extra}${steal}</div>`);
 
         // Drone tab.
         document.getElementById("drone-actor").href = sp.actorUrl;
@@ -656,9 +658,9 @@
         let tl = "";
         if (revoked) {
           tl += `<div><span>Révoqué</span><span>${new Date(sp.revokedAt).toLocaleTimeString("fr-FR")}</span></div>`;
-          if (sp.lastActiveAgeMs !== null) {
-            const left = s.ttlSeconds * 1000 - sp.lastActiveAgeMs;
-            tl += `<div><span>Dernière preuve valide ${left > 0 ? "expire dans" : "expirée depuis"}</span><span style="color: ${left > 0 ? "var(--accent)" : "var(--deny)"}">${secs(Math.abs(left))}</span></div>`;
+          if (sp.token) {
+            if (sp.token.refusal) tl += `<div><span>Nouveau jeton demandé</span><span style="color: var(--deny)">refusé</span></div>`;
+            tl += `<div><span>Dernier jeton ${left > 0 ? "expire dans" : "expiré depuis"}</span><span style="color: ${left > 0 ? "var(--accent)" : "var(--deny)"}">${secs(Math.abs(left))}</span></div>`;
           }
           tl += sp.isolatedAt
             ? `<div><span>Isolé de la flotte</span><span style="color: var(--deny)">+${secs(sp.isolatedAt - sp.revokedAt)}</span></div>`
@@ -725,7 +727,7 @@
         if (e.target.closest("#enroll-reset")) return post("/enroll/reset");
         if (e.target.closest("#pending-here")) return post("/approve");
         const act = e.target.closest(".act");
-        if (act) return act.dataset.replay ? post("/replay") : post("/action", { id: act.dataset.id, forge: Boolean(act.dataset.forge) });
+        if (act) return act.dataset.steal ? post("/steal") : act.dataset.replay ? post("/replay") : post("/action", { id: act.dataset.id, forge: Boolean(act.dataset.forge) });
       });
       document.getElementById("revoke").onclick = () => post("/revoke");
       document.getElementById("reset").onclick = () => post("/reset");

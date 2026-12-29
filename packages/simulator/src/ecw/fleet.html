@@ -162,8 +162,8 @@
           <ol>
             <li><b>Une identité par acteur.</b> Chaque drone, robot ou agent IA a sa propre clé (VaultysID). Aucun secret de flotte partagé : en compromettre un ne compromet pas les autres.</li>
             <li><b>Moindre privilège.</b> Chaque acteur ne peut faire que ce que son certificat accorde. Un drone compromis donne à l'attaquant ses droits à lui, pas plus.</li>
-            <li><b>Vérification par les pairs.</b> Chaque message porte une preuve de statut signée par le plan de contrôle (TTL <span class="ttl">6</span> s). Impossible à forger sans la clé du plan de contrôle.</li>
-            <li><b>Révocation.</b> Écriture irréversible dans le registre. Au plus tard un TTL après, plus aucun pair n'accepte le drone : il est coupé de la flotte, qui continue sa mission.</li>
+            <li><b>Vérification par les pairs.</b> Chaque message porte un jeton d'accès signé par le plan de contrôle (valable <span class="ttl">6</span> s) et lié à la clé de son émetteur : ni forgeable, ni utilisable par un autre.</li>
+            <li><b>Révocation.</b> Écriture irréversible dans le registre. Le drone n'obtient plus de jeton ; quand le dernier expire, plus aucun pair n'accepte le drone : il est coupé de la flotte, qui continue sa mission.</li>
           </ol>
           <p>Limite assumée : un tiers <b>peut</b> compromettre un drone via son outil de communication. Il agit alors avec les droits de ce drone jusqu'à la révocation. Le certificat ne neutralise pas physiquement l'appareil ; il garantit que la flotte et le C2 cessent de lui faire confiance.</p>
         </section>

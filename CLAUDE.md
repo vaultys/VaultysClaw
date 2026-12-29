@@ -16,6 +16,7 @@ Challenger handshake, and receive certificates they can verify offline.
 |---|---|---|
 | `packages/policy` | Certificate wire format (sign/verify/pack), `AgentCapability`, `CertScope`, resource limits, runtime enforcement gates. Pure, no I/O. | [→](packages/policy/CLAUDE.md) |
 | `packages/trust` | Trust ledger engine: ABAC/multi-certificate permission resolution (`resolvePermission`) over the `CapabilityCertificate` ledger. Pure, no I/O. | [→](packages/trust/CLAUDE.md) |
+| `packages/wag` | Workload Authorization Grants and access tokens bound to a VaultysID: sign, verify, map to and from the ledger. Pure, no I/O. Not wired into the control plane yet. | [→](packages/wag/CLAUDE.md) |
 | `packages/shared` | The webhook event catalog + the LLM provider union. Deliberately tiny. | [→](packages/shared/CLAUDE.md) |
 | `packages/controlplane` | The control plane: Next.js App Router admin console + WebSocket server, Prisma/Postgres, the certificate ledger. | [→](packages/controlplane/CLAUDE.md) |
 | `packages/sdk` | TypeScript client for the control plane's protocol — handshake, capability state, certificate-status refresh, `resolvePermission`. The counterpart of `sdk-go/`. | [→](packages/sdk/CLAUDE.md) |
@@ -27,10 +28,10 @@ Outside the pnpm workspace:
 
 | Directory | Description |
 |---|---|
-| `sdk-go/` | Go client SDK — `authz` (a port of `resolvePermission`), `grant` (offline packcert verification), `rules` (signed rule sets), `toolgate` (the harness-neutral tool-call decision shared by the sensor's supervisor and `vaultysclaw-hooks`). |
+| `sdk-go/` | Go client SDK — `authz` (a port of `resolvePermission`), `grant` (offline packcert verification), `rules` (signed rule sets), `wag` (offline access-token verification and VaultysID/DPoP proofs), `toolgate` (the harness-neutral tool-call decision shared by the sensor's supervisor and `vaultysclaw-hooks`). |
 | `vaultysclaw-sensor/` | Go workload sensor: detects local AI/agent processes and reports classified telemetry to the control plane. Also hosts the tier-1 interception proxy. What it recognises as AI is data, not code: the built-in rules are `internal/config/default-catalog.yaml` (embedded), extended by a hot-reloadable operator catalog. Add a newly-released harness to a catalog file, never to the detector — see `vaultysclaw-sensor/docs/DETECTION_CATALOG.md`. |
 | `vaultysclaw-hooks/` | OS-agnostic tool-call gate: installs a hook into each coding harness's own hook system and allows or blocks every tool call from the distributed certificates. No sandbox, no daemon. Claude Code, Codex, Cursor, Gemini CLI, Copilot CLI and Cline; `install`/`doctor`, plus `enroll`/`agent` for the control-plane connection. See `docs/HARNESS_HOOKS.md` and [its CLAUDE.md](vaultysclaw-hooks/CLAUDE.md). |
-| `conformance/` | The TS↔Go contract. `permission-vectors.json` (37 cases) is run by **both** `packages/trust` and `sdk-go/authz`; `capability-names.json` (31 cases) by **both** `packages/policy` and `sdk-go/capability`; `grant-fixture.json`, `rules-fixture.json`, `kindconfig-fixture.json` and `status-fixture.json` are TypeScript-signed fixtures the Go side verifies; `status-request-fixture.json` is Go-signed and verified by `packages/policy`. Never change a fixture without re-running both suites. |
+| `conformance/` | The TS↔Go contract. `permission-vectors.json` (37 cases) is run by **both** `packages/trust` and `sdk-go/authz`; `capability-names.json` (31 cases) by **both** `packages/policy` and `sdk-go/capability`; `grant-fixture.json`, `rules-fixture.json`, `kindconfig-fixture.json` and `status-fixture.json` are TypeScript-signed fixtures the Go side verifies; `status-request-fixture.json` is Go-signed and verified by `packages/policy`. `wag-fixture.json` (tokens and DPoP proofs, each with the exact error code expected) is run by **both** `packages/wag` and `sdk-go/wag`; `wag-proof-fixture.json` is the Go-signed proof, regenerated after it. Never change a fixture without re-running both suites. |
 | `docs-site/` | Docusaurus documentation site. |
 
 ## Commands
@@ -68,6 +69,7 @@ pnpm format
 pnpm test                                            # turbo run test, all packages
 pnpm --filter @vaultysclaw/policy test
 pnpm --filter @vaultysclaw/trust test                # includes the conformance vectors
+pnpm --filter @vaultysclaw/wag test                  # includes the token conformance fixture
 pnpm --filter @vaultysclaw/controlplane test
 pnpm --filter @vaultysclaw/webhook-dispatcher test
 cd sdk-go && go test ./...                           # the Go half of conformance
@@ -209,7 +211,7 @@ Note `stripSensitive` matches the substring `apikey` case-insensitively, so a bo
 
 ## Design rules
 
-- **`packages/policy` and `packages/trust` stay pure.** No Prisma, Next.js, or WebSocket coupling;
+- **`packages/policy`, `packages/trust` and `packages/wag` stay pure.** No Prisma, Next.js, or WebSocket coupling;
   signing takes a `VaultysId`, enforcement takes an injected clock. `packages/controlplane` is the
   only place their outputs get persisted or driven by I/O.
 - **Humans are Actors** (`kind: "human"`), not a separate identity or permission table. There is no

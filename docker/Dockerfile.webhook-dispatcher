@@ -23,6 +23,7 @@ COPY packages/sdk/package.json                 packages/sdk/
 COPY packages/shared/package.json              packages/shared/
 COPY packages/simulator/package.json           packages/simulator/
 COPY packages/trust/package.json               packages/trust/
+COPY packages/wag/package.json                 packages/wag/
 COPY packages/webhook-dispatcher/package.json  packages/webhook-dispatcher/
 
 # Install only the packages needed for policy + shared + webhook-dispatcher

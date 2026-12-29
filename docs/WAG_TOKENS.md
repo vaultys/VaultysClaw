@@ -1,6 +1,7 @@
 # WAG Tokens with a VaultysID Proof — Design
 
-**Status:** design, not implemented. Pinned to
+**Status:** the token library (`packages/wag`, `sdk-go/wag`) is implemented; the control-plane
+endpoints, SDK integration and migrated demos are not. Pinned to
 [`draft-carleton-workload-authz-grant-02`](https://www.ietf.org/archive/id/draft-carleton-workload-authz-grant-02.txt)
 (2 November 2026), an individual Internet-Draft that may change or be withdrawn.
 
@@ -116,8 +117,8 @@ Appendix A holds the text for a companion Internet-Draft.
 interface VaultysIdProofBody {
   type: "vaultysid_proof";
   v: 1;
-  assertionHash: Uint8Array; // SHA-256 of the WAG, as sent
-  challengeHash: Uint8Array; // SHA-256 of the completed challenge
+  assertionHash: string;     // base64url SHA-256 of the WAG, as sent
+  challengeHash: string;     // base64url SHA-256 of the completed challenge
   aud: string;               // the AS's issuer
   jkt?: string;              // the temporary DPoP key to bind the access token to
   iat: number;
@@ -178,8 +179,9 @@ A JWT access token (RFC 9068), header `typ: "at+jwt"`, ES256.
   "scope": "paiement:preparer",
   "authorization_details": [
     { "type": "vaultysclaw_grant", "cert_id": "…",
-      "capabilities": ["paiement:preparer"], "resource_limits": null,
-      "scope": null, "expires_at": null }
+      "capabilities": ["paiement:preparer"],
+      "issued_at_ms": 1798400000000, "expires_at_ms": null }
+      // plus, only when set: "scope", "resource_limits", "used_count"
   ],
   "cnf": { "vid": "…" },
   "vaultys": { "assurance": "verified", "workspace": "banque-paiements" }
@@ -197,11 +199,18 @@ For each of the Actor's certificates:
 3. Whatever remains becomes one `vaultysclaw_grant` entry. The adapter turns entries back into
    `CapabilityCertificateLite` for `resolvePermission`.
 
-Three rules that are easy to get wrong:
+Certificate times inside an entry are in milliseconds, like the ledger's, and named so; the token's own
+`iat` and `exp` are in seconds.
 
-- **`scope` lists only capabilities held without a `CertScope`.** A standard server reads `scope`
-  and nothing else. Listing a capability limited to one folder there would widen it to everything.
-- **`exp` never exceeds** the earliest `expiresAt` among the certificates used.
+Rules that are easy to get wrong:
+
+- **`scope` lists only capabilities held without a constraint**: no resource, use limit or
+  `resourceLimits`. A standard server reads `scope` and nothing else. Listing a capability limited to
+  one folder there would widen it to everything.
+- **`exp` never exceeds** the earliest `expiresAt` among the certificates used. Token times are whole
+  seconds, so a certificate in its last partial second is left out: early by under a second, never late.
+- **An unknown field in one of our entries refuses the token.** A constraint a verifier cannot read is
+  one it would not apply. So a new kind of constraint must reach verifiers before issuers.
 - **`admin_console_access` never appears in a token.** The console reads the ledger.
 
 If nothing remains, the request fails; an empty token is never issued.
@@ -301,7 +310,7 @@ old one stays published until its last token has expired.
 | Where | What |
 |---|---|
 | `packages/wag` (new, pure) | WAG and access-token sign and verify, `cnf.vid`, proof statement, DPoP, ledger adapter. Depends on `jose`, `@vaultys/id`, `policy`, `trust` |
-| `sdk-go/wag` (new) | verify access tokens and proofs, sign proofs. Standard library crypto |
+| `sdk-go/wag` (new) | verify access tokens and proofs, sign proofs. ES256 only, standard library crypto. Issuing tokens and verifying WAGs stay in TypeScript |
 | `packages/controlplane/lib/oauth/` | issuer, AS, key rotation, key fetching, admission |
 | `packages/sdk` | `getAccessToken(resource)`, middleware |
 
@@ -327,6 +336,14 @@ proof verified by TypeScript. Negative cases:
 - version 0 id hashed instead of version 1;
 - a scoped capability appearing in `scope`;
 - an Ed25519 and a hybrid post-quantum holder.
+
+Both sides must return the same error code, not merely refuse. Checks that only the authorization server
+makes (WAGs, proofs) are covered in `packages/wag/__tests__`, since Go does not implement them. Refusing
+a reused `jti` needs storage and belongs to the control plane.
+
+**Hybrid post-quantum holders are verified in TypeScript only.** The Go VaultysID package has no
+Dilithium: it parses such an id, then panics on its signature. `sdk-go/wag` refuses these identities with
+`unsupported_identity`, as it does hardware ones.
 
 An equivalence suite runs `permission-vectors.json` through *ledger → token → adapter →
 `resolvePermission`* and expects the same decisions.
@@ -375,8 +392,8 @@ An equivalence suite runs `permission-vectors.json` through *ledger → token �
 
 - **Linkability.** A DID as `sub` lets two services recognise the same agent. Should third-party
   audiences get a different identifier each? `cnf.vid` would have to be dropped there too.
-- **`@vaultys/id` 3.0.4** is published while the repository is on 3.0.0-beta9.3. Worth moving before
-  the `vid` hash is fixed in fixtures.
+- **Hybrid holders in Go.** A Go service cannot recognise them until the Go VaultysID package supports
+  Dilithium.
 - **Draft changes.** If the working group adopts another proof of possession, `vid` should become a
   second option next to it.
 

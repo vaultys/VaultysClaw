@@ -18,6 +18,7 @@ go get github.com/vaultys/VaultysClaw/sdk-go
 | `identity` | Load or create a VaultysId from a secret file |
 | `authz` | `Resolve(action, certs, now)` — the permission decision, mirroring `@vaultysclaw/trust` |
 | `grant` | Offline verification of packcert capability grants against a pinned anchor |
+| `wag` | Offline verification of the control plane's access tokens, plus VaultysID and DPoP proofs, mirroring `@vaultysclaw/wag` |
 | `rules` | Signed rule sets, for interception-point integrations |
 
 ## Minimal Actor

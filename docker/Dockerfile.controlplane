@@ -31,6 +31,7 @@ COPY packages/sdk/package.json                 packages/sdk/
 COPY packages/shared/package.json              packages/shared/
 COPY packages/simulator/package.json           packages/simulator/
 COPY packages/trust/package.json               packages/trust/
+COPY packages/wag/package.json                 packages/wag/
 COPY packages/webhook-dispatcher/package.json  packages/webhook-dispatcher/
 
 # The Prisma schema must be in place before install: the package's `postinstall` runs

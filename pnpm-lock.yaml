@@ -387,6 +387,31 @@ importers:
         specifier: ^5.9.3
         version: 5.9.3
 
+  packages/wag:
+    dependencies:
+      '@vaultys/id':
+        specifier: 3.0.0-beta9.3
+        version: 3.0.0-beta9.3
+      '@vaultysclaw/policy':
+        specifier: workspace:*
+        version: link:../policy
+      '@vaultysclaw/trust':
+        specifier: workspace:*
+        version: link:../trust
+      jose:
+        specifier: ^6.1.0
+        version: 6.2.13
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.1
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
+      vitest:
+        specifier: ^2.1.9
+        version: 2.1.9(@types/node@22.20.1)(@vitest/ui@2.1.9)(jsdom@29.1.1(@noble/hashes@2.3.0))(supports-color@8.1.1)(terser@5.48.0)
+
   packages/webhook-dispatcher:
     dependencies:
       '@prisma/adapter-pg':
@@ -6964,6 +6989,9 @@ packages:
 
   jose@4.15.9:
     resolution: {integrity: sha512-1vUQX+IdDMVPj4k8kOxgUqlcK518yluMuGZwqlr44FS1ppZB/5GWh4rZG89erpOBOJjU/OBsnCVFfapsRz6nEA==}
+
+  jose@6.2.13:
+    resolution: {integrity: sha512-7TIg10ZE1x82YediN+lcrPNvGMKge9yFHQD+Qho/b8y2adfugU3AsvvHfxV0fzyFllT6l9xCjf4RWY9g/Z9PJQ==}
 
   js-tokens@4.0.0:
     resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
@@ -18213,6 +18241,8 @@ snapshots:
       '@sideway/pinpoint': 2.0.0
 
   jose@4.15.9: {}
+
+  jose@6.2.13: {}
 
   js-tokens@4.0.0: {}
 

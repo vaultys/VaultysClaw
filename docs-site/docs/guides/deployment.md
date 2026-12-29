@@ -24,7 +24,8 @@ description: Processes, environment variables, network posture, and what to back
 | `DATABASE_URL` | ✅ | Postgres connection string |
 | `NEXTAUTH_SECRET` | ✅ | Session secret. Generate a real one. |
 | `NEXTAUTH_URL` | ✅ | Browser-facing base URL |
-| `APP_URL` | — | Overrides `NEXTAUTH_URL` when building deep links in webhook payloads and alerts |
+| `APP_URL` | — | Overrides `NEXTAUTH_URL` when building deep links in webhook payloads and alerts, and as the token issuer URL. Tokens stay off unless it is an `https` address without a path |
+| `WAG_ALLOW_LOOPBACK_HTTP` | — | `1` lets a local stack on `http://localhost` issue tokens. Never set it in production |
 | `CONTROLPLANE_PORT` | — | HTTP port, default 3001 |
 | `CONTROLPLANE_WS_PORT` | — | WebSocket port, default 8081 |
 | `CONTROLPLANE_BOOTSTRAP_TOKEN` | — | Setup token for the [first admin](/docs/guides/bootstrap#the-setup-token). Unset ⇒ one is generated at boot and printed in the server log. |

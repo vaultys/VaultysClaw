@@ -25,6 +25,7 @@ export const KIND_TOKEN: Record<string, string> = {
   // and the map pins already carry.
   proxy: "danger-500",
   harness: "danger-500",
+  external: "secondary-400",
 };
 const DEFAULT_KIND_TOKEN = "neutral-400";
 

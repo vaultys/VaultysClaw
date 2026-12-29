@@ -21,9 +21,13 @@ describe("isRegisterableKind", () => {
     expect(isRegisterableKind("human")).toBe(false);
   });
 
-  it("accepts every non-human kind in the registry", () => {
+  it("refuses external: only a trusted platform's grant creates one", () => {
+    expect(isRegisterableKind("external")).toBe(false);
+  });
+
+  it("accepts every other non-human kind in the registry", () => {
     for (const [kind, meta] of Object.entries(ACTOR_KIND_META)) {
-      if (meta.category === "human") continue;
+      if (meta.category === "human" || kind === "external") continue;
       expect(isRegisterableKind(kind), kind).toBe(true);
     }
   });

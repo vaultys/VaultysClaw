@@ -2,7 +2,7 @@ export { prisma } from "./client";
 
 export { SettingsDAO, ServerIdentityDAO } from "./settings.dao";
 export { ActorDAO } from "./actor.dao";
-export { CapabilityCertificateDAO, toLite } from "./certificate.dao";
+export { CapabilityCertificateDAO, toLite, type CreateCertificateInput } from "./certificate.dao";
 export { CertStatusCheckDAO } from "./cert-status-check.dao";
 export { SensorWorkloadDAO, SHADOW_THRESHOLD, type SensorWorkloadInput } from "./sensor-workload.dao";
 export { HookAuditDAO } from "./hook-audit.dao";
@@ -21,3 +21,10 @@ export { CustomCapabilityDAO } from "./custom-capability.dao";
 export { InvitationDAO } from "./invitation.dao";
 export { SsoConnectionDAO, SsoIdentityDAO } from "./sso.dao";
 export { SrtTemplateDAO } from "./srt-template.dao";
+export {
+  ExternalIdentityDAO,
+  SigningKeyDAO,
+  TokenAudienceDAO,
+  TokenRecordDAO,
+  TrustedIssuerDAO,
+} from "./wag.dao";

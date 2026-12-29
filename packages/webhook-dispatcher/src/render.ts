@@ -146,6 +146,31 @@ const RENDERERS: Record<string, Renderer> = {
       type: "success",
     };
   },
+  "issuer.trusted": (p) => ({
+    title: "Agent platform trusted",
+    body: `"${str(p.name)}" (${str(p.issuer)}) may now introduce its agents.`,
+    type: "warning",
+  }),
+  "issuer.removed": (p) => ({
+    title: "Agent platform removed",
+    body: `"${str(p.name)}" (${str(p.issuer)}) is no longer trusted. Its agents can obtain no new token.`,
+    type: "info",
+  }),
+  "external_agent.admitted": (p) => ({
+    title: "External agent admitted",
+    body: `"${str(p.name)}" was introduced by ${str(p.platform)} (${str(p.issuer)}).`,
+    type: "info",
+  }),
+  "external_agent.cap_reached": (p) => ({
+    title: "External agent limit reached",
+    body: `${str(p.name)} reached its limit of ${str(p.maxAgents)} agent(s). New ones are refused until it is raised.`,
+    type: "warning",
+  }),
+  "token.refused": (p) => ({
+    title: "Token refused",
+    body: `${str(p.subject)} of ${str(p.issuer)} was refused a token${p.resource ? ` for ${str(p.resource)}` : ""}: ${str(p.reason)}.`,
+    type: "warning",
+  }),
   "workspace.created": (p) => ({
     title: "Workspace created",
     body: `Workspace "${str(p.name)}" was created.`,

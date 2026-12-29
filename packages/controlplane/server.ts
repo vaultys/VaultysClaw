@@ -13,6 +13,9 @@ import pino from "pino";
 import { ServerIdentityDAO, WorkspaceDAO } from "./db";
 import { ControlPlaneWSServer, setWSServerInstance } from "./lib/ws-server";
 import { ensureBootstrapToken } from "./lib/bootstrap-token";
+import { getOAuthConfig } from "./lib/oauth/config";
+import { toOAuthError } from "./lib/oauth/errors";
+import { ensureSigningKey } from "./lib/oauth/signing-keys";
 import { UserLoginChannel } from "./lib/user-login-channel";
 
 const logger = pino({ name: "controlplane" });
@@ -28,6 +31,15 @@ async function main() {
   await app.prepare();
 
   await ServerIdentityDAO.ensureServerIdentity();
+  await ensureSigningKey();
+  try {
+    logger.info({ issuer: getOAuthConfig().issuer }, "Token issuer ready");
+  } catch (err) {
+    logger.warn(
+      { reason: toOAuthError(err).reason },
+      "Tokens are off: APP_URL must be a bare https origin (for a local stack, set WAG_ALLOW_LOOPBACK_HTTP=1)"
+    );
+  }
   const workspace = await WorkspaceDAO.ensureDefault();
   logger.info({ workspace: workspace.slug }, "Default workspace ready");
 

@@ -11,8 +11,14 @@ import { prisma } from "./client";
  */
 const CACHE_TTL_MS = 5_000;
 
-let nameCache: { names: string[]; at: number } | null = null;
-let inFlight: Promise<string[]> | null = null;
+interface Names {
+  names: string[];
+  /** The subset reserved for agents that proved their VaultysID (docs/WAG_TOKENS.md §5.4). */
+  requiresVerified: string[];
+}
+
+let nameCache: (Names & { at: number }) | null = null;
+let inFlight: Promise<Names> | null = null;
 
 /**
  * The org-global registry of admin-defined `vendor:action` capability names
@@ -34,6 +40,7 @@ export class CustomCapabilityDAO {
     label: string;
     description?: string | null;
     group?: string | null;
+    requiresVerified?: boolean;
     createdBy: string;
   }): Promise<CustomCapability> {
     const { vendor, action } = parseCustomCapability(data.name);
@@ -45,6 +52,7 @@ export class CustomCapabilityDAO {
         label: data.label,
         description: data.description ?? null,
         group: data.group ?? null,
+        requiresVerified: data.requiresVerified ?? false,
         createdBy: data.createdBy,
       },
     });
@@ -79,19 +87,31 @@ export class CustomCapabilityDAO {
    * performance knob.
    */
   static async listNames(): Promise<string[]> {
+    return (await CustomCapabilityDAO.cachedNames()).names;
+  }
+
+  /** The names an agent that did not prove its VaultysID never receives. Same cache. */
+  static async listRequiresVerified(): Promise<string[]> {
+    return (await CustomCapabilityDAO.cachedNames()).requiresVerified;
+  }
+
+  private static async cachedNames(): Promise<Names> {
     const now = Date.now();
-    if (nameCache && now - nameCache.at < CACHE_TTL_MS) return nameCache.names;
+    if (nameCache && now - nameCache.at < CACHE_TTL_MS) return nameCache;
 
     // Collapse concurrent misses into one query. Without this a ramp of N Actors arriving together
     // issues N identical queries before the first one resolves — the exact stampede the cache is
     // meant to prevent.
     if (!inFlight) {
       inFlight = prisma.customCapability
-        .findMany({ select: { name: true } })
+        .findMany({ select: { name: true, requiresVerified: true } })
         .then((rows) => {
-          const names = rows.map((r) => r.name);
-          nameCache = { names, at: Date.now() };
-          return names;
+          const result = {
+            names: rows.map((r) => r.name),
+            requiresVerified: rows.filter((r) => r.requiresVerified).map((r) => r.name),
+          };
+          nameCache = { ...result, at: Date.now() };
+          return result;
         })
         .finally(() => {
           inFlight = null;
@@ -111,7 +131,7 @@ export class CustomCapabilityDAO {
   }
 
   /**
-   * Update the presentation fields only.
+   * Update the presentation fields and `requiresVerified`.
    *
    * `name` is deliberately absent: renaming would silently change which grants
    * resolve, so it is expressed as delete-and-recreate, which correctly reads as
@@ -119,11 +139,10 @@ export class CustomCapabilityDAO {
    */
   static async update(
     id: string,
-    data: { label?: string; description?: string | null; group?: string | null }
+    data: { label?: string; description?: string | null; group?: string | null; requiresVerified?: boolean }
   ): Promise<CustomCapability> {
-    // Presentation-only fields, so the *names* are unchanged — but invalidating anyway keeps the
-    // rule "every write in this class invalidates" true without exception, which is the only
-    // version of that rule anyone can safely reason about later.
+    // The *names* cannot change here, but `requiresVerified` is cached with them, and "every write
+    // in this class invalidates" is the only version of that rule anyone can safely reason about.
     const updated = await prisma.customCapability.update({ where: { id }, data });
     CustomCapabilityDAO.invalidateCache();
     return updated;

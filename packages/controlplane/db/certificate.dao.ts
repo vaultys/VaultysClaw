@@ -1,5 +1,5 @@
 import { prisma } from "./client";
-import type { CapabilityCertificate } from "@prisma/client";
+import type { CapabilityCertificate, Prisma } from "@prisma/client";
 import type { AgentCapability, CertScope, ResourceLimits } from "@vaultysclaw/policy";
 import type { CapabilityCertificateLite, CertificateStatus } from "@vaultysclaw/trust";
 
@@ -17,24 +17,30 @@ export function toLite(row: CapabilityCertificate): CapabilityCertificateLite {
   };
 }
 
+export interface CreateCertificateInput {
+  id: string;
+  agentDid: string;
+  workspaceId?: string | null;
+  capabilities: AgentCapability[];
+  resourceLimits?: ResourceLimits | null;
+  scope?: CertScope | null;
+  /** "packcert" (default) or "challenger" — trust doc §3.2a vs §3.2b. */
+  certFormat?: "packcert" | "challenger";
+  certificate: string;
+  /** Only meaningful for "packcert" rows — the embedded request token. Omit for "challenger" rows. */
+  requestCertificate?: string | null;
+  /** null = does not auto-expire (rare — docs/CERTIFICATE_WEB_OF_TRUST.md §3.3). */
+  expiresAt: number | null;
+  issuedBy?: string | null;
+}
+
 export class CapabilityCertificateDAO {
-  static async create(input: {
-    id: string;
-    agentDid: string;
-    workspaceId?: string | null;
-    capabilities: AgentCapability[];
-    resourceLimits?: ResourceLimits | null;
-    scope?: CertScope | null;
-    /** "packcert" (default) or "challenger" — trust doc §3.2a vs §3.2b. */
-    certFormat?: "packcert" | "challenger";
-    certificate: string;
-    /** Only meaningful for "packcert" rows — the embedded request token. Omit for "challenger" rows. */
-    requestCertificate?: string | null;
-    /** null = does not auto-expire (rare — docs/CERTIFICATE_WEB_OF_TRUST.md §3.3). */
-    expiresAt: number | null;
-    issuedBy?: string | null;
-  }): Promise<CapabilityCertificate> {
-    return prisma.capabilityCertificate.create({
+  /** Pass `db` to write inside a transaction. */
+  static async create(
+    input: CreateCertificateInput,
+    db: Prisma.TransactionClient = prisma
+  ): Promise<CapabilityCertificate> {
+    return db.capabilityCertificate.create({
       data: {
         id: input.id,
         agentDid: input.agentDid,

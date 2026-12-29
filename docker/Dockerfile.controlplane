@@ -45,6 +45,7 @@ RUN pnpm install --frozen-lockfile \
                  --filter @vaultysclaw/policy \
                  --filter @vaultysclaw/shared \
                  --filter @vaultysclaw/trust \
+                 --filter @vaultysclaw/wag \
                  --filter @vaultysclaw/controlplane
 
 # Source. scripts/ carries fix-esm-extensions, which every workspace package's build calls.
@@ -52,13 +53,15 @@ COPY scripts/               scripts/
 COPY packages/policy/       packages/policy/
 COPY packages/shared/       packages/shared/
 COPY packages/trust/        packages/trust/
+COPY packages/wag/          packages/wag/
 COPY packages/controlplane/ packages/controlplane/
 
-# Build the workspace dependencies the control plane imports from `dist` (policy before trust,
-# which depends on it) — .dockerignore excludes dist, so none of it comes from the host.
+# Build the workspace dependencies the control plane imports from `dist` (policy before trust
+# before wag, each depending on the previous) — .dockerignore excludes dist, so none of it comes from the host.
 RUN pnpm --filter @vaultysclaw/policy build \
  && pnpm --filter @vaultysclaw/shared build \
- && pnpm --filter @vaultysclaw/trust build
+ && pnpm --filter @vaultysclaw/trust build \
+ && pnpm --filter @vaultysclaw/wag build
 
 WORKDIR /app/packages/controlplane
 

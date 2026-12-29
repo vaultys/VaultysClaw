@@ -16,6 +16,7 @@ import { toggleSsoConnectionAction } from "./identity/actions";
 import ServiceTypeBadges from "./channels/ServiceTypeBadges";
 import HealthPanel from "./channels/HealthPanel";
 import LiteLLMPanel from "./models/LiteLLMPanel";
+import TokensSection from "./tokens/TokensSection";
 
 const TABS = [
   { id: "webhooks", label: "Webhooks" },
@@ -23,6 +24,7 @@ const TABS = [
   { id: "models", label: "Models" },
   { id: "identity", label: "Identity" },
   { id: "capabilities", label: "Capabilities" },
+  { id: "tokens", label: "Tokens" },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
@@ -90,6 +92,12 @@ const TAB_CHROME: Record<
     newLabel: "Add capability",
     newHref: "/admin/integrations/capabilities/new",
     newId: "new-capability",
+  },
+  tokens: {
+    count: () => "Short-lived access tokens for agents",
+    newLabel: "Add service",
+    newHref: "/admin/integrations/tokens/services/new",
+    newId: "new-token-service",
   },
 };
 
@@ -162,6 +170,7 @@ export default async function IntegrationsPage({
       {activeTab === "models" && <ModelsSection models={models} />}
       {activeTab === "identity" && <IdentitySection connections={connections} />}
       {activeTab === "capabilities" && <CapabilitiesSection capabilities={capabilities} />}
+      {activeTab === "tokens" && <TokensSection />}
     </div>
   );
 }

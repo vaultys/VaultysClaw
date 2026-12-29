@@ -81,6 +81,7 @@ model Actor {
   linksTo         ActorLink[]              @relation("ActorLinkTo")
   ownedActors     Actor[]                  @relation("ActorOwnership")
   ssoIdentity     SsoIdentity?
+  externalIdentity ExternalIdentity?
 
   @@index([kind])
   @@index([workspaceId])
@@ -295,6 +296,7 @@ model Workspace {
   modelAccess  ModelWorkspaceAccess[]
   srtTemplates SrtTemplateWorkspace[]
   killSwitch   KillSwitch?
+  trustedIssuers TrustedIssuer[]
 }
 
 // ─── Kill switches ────────────────────────────────────────────────────────────
@@ -703,6 +705,9 @@ model CustomCapability {
   // Free-text grouping in the issuance UI, independent of `vendor` (an org may
   // want "Finance" spanning two vendors).
   group       String?
+  // Left out of the access token of an agent that did not prove its VaultysID
+  // (docs/WAG_TOKENS.md §5.4), whatever its certificate says.
+  requiresVerified Boolean  @default(false)
   // DID of the Owner who created it.
   createdBy   String
   createdAt   DateTime @default(now())
@@ -767,4 +772,105 @@ model SrtTemplateWorkspace {
 
   @@id([workspaceId, templateId])
   @@index([templateId])
+}
+
+// ─── WAG tokens (docs/WAG_TOKENS.md) ─────────────────────────────────────────
+
+// ES256 keys that sign our WAGs and access tokens. Dedicated keys, not the
+// server's VaultysID, which cannot sign a JWS. Which one signs, and which ones
+// are published, follows from `activeFrom` alone (lib/oauth/signing-keys.ts).
+model SigningKey {
+  kid           String   @id
+  publicJwk     Json
+  // The private JWK, encrypted by lib/vault.ts.
+  privateKeyEnc String
+  activeFrom    DateTime
+  createdAt     DateTime @default(now())
+  createdBy     String?
+
+  @@index([activeFrom])
+}
+
+// An agent platform whose WAGs we accept. `issuer` and the tenant claim are
+// immutable: they are part of every agent's identity, so changing them would
+// re-admit revoked agents under new identities.
+model TrustedIssuer {
+  id                  String   @id @default(uuid())
+  name                String
+  issuer              String
+  // Tells apart several customers behind one issuer URL. Empty string, not NULL,
+  // for "none": the unique index below would treat two NULLs as different.
+  tenantClaimName     String   @default("")
+  tenantClaimValue    String   @default("")
+  // A JWK Set entered by hand. Null: fetched from the issuer's metadata.
+  staticJwks          Json?
+  // Granted to each new agent. Empty admits nobody until an admin grants something.
+  defaultCapabilities Json     @default("[]")
+  workspaceId         String?
+  maxAgents           Int      @default(100)
+  isActive            Boolean  @default(true)
+  createdBy           String
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  workspace Workspace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+
+  @@unique([issuer, tenantClaimName, tenantClaimValue])
+}
+
+// One agent of an external platform. Deliberately not tied to TrustedIssuer, and
+// kept when its Actor is deleted (`actorDid` null): otherwise deleting an agent,
+// or re-adding its platform, would let it back in with the default profile.
+model ExternalIdentity {
+  // urn:wag:…, also the Actor's `did` while there is one.
+  id         String   @id
+  issuer     String
+  tenant     String   @default("")
+  subject    String
+  actorDid   String?  @unique
+  createdAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+
+  actor Actor? @relation(fields: [actorDid], references: [did], onDelete: SetNull)
+
+  @@unique([issuer, tenant, subject])
+}
+
+// WAGs already accepted. The primary key is what makes one single-use.
+model UsedAssertion {
+  // SHA-256 over the registration and the `jti`, so its size does not depend on the issuer.
+  id        String   @id
+  expiresAt DateTime
+
+  @@index([expiresAt])
+}
+
+// Where a token may be sent. "resource": an API that receives access tokens.
+// "authorization_server": somebody else's token endpoint, which receives WAGs.
+model TokenAudience {
+  id                   String   @id @default(uuid())
+  kind                 String   @default("resource")
+  name                 String
+  // The exact `aud`.
+  url                  String   @unique
+  // sha256 of the secret this service authenticates to /oauth/introspect with.
+  // Set means it checks every token live, so it may be served under a policy
+  // that forbids relying on cached status.
+  introspectSecretHash String?
+  createdBy            String
+  createdAt            DateTime @default(now())
+}
+
+// What was issued, never the token itself. Kept briefly: see lib/oauth/store.ts.
+model IssuedToken {
+  jti       String   @id
+  subject   String
+  audience  String
+  assurance String
+  certIds   Json     @default("[]")
+  issuedAt  DateTime @default(now())
+  expiresAt DateTime
+
+  @@index([subject, issuedAt])
+  @@index([expiresAt])
 }

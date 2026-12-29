@@ -367,6 +367,41 @@ export const WEBHOOK_EVENTS: WebhookEventDef[] = [
       "An emergency kill switch was disarmed; the certificates it covered authorize again, with no re-issuance.",
     group: "Kill Switch",
   },
+  // ── Tokens (docs/WAG_TOKENS.md). A token that is issued raises no event: at a
+  // lifetime of seconds that would be one per agent every few seconds ─────────
+  {
+    type: "issuer.trusted",
+    label: "Agent platform trusted",
+    description: "An admin allowed an external agent platform to introduce its agents.",
+    group: "Tokens",
+  },
+  {
+    type: "issuer.removed",
+    label: "Agent platform removed",
+    description: "An admin removed a trusted agent platform. Its agents can obtain no new token.",
+    group: "Tokens",
+  },
+  {
+    type: "external_agent.admitted",
+    label: "External agent admitted",
+    description:
+      "An agent of a trusted platform was seen for the first time and received that platform's default capabilities.",
+    group: "Tokens",
+  },
+  {
+    type: "external_agent.cap_reached",
+    label: "External agent limit reached",
+    description:
+      "A trusted platform introduced more agents than allowed; new ones are refused. Raised at most once an hour per platform.",
+    group: "Tokens",
+  },
+  {
+    type: "token.refused",
+    label: "Token refused",
+    description:
+      "An agent presented an authentic grant but was refused a token, for example without a valid VaultysID proof. Repeats are grouped.",
+    group: "Tokens",
+  },
 ];
 
 /** Look up an event definition by its type key. */

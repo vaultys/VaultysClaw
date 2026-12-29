@@ -60,7 +60,12 @@ import {
   resolveCertStatus,
   suppressionForActor,
 } from "./kill-switch";
+import { toOAuthError } from "./oauth/errors";
+import { exchangeWag } from "./oauth/exchange";
+import { issueWagFor } from "./oauth/issue";
 import type {
+  AccessTokenIssuedPayload,
+  AccessTokenRequestPayload,
   AuthChallengePayload,
   AuthCompletePayload,
   AuthFailedPayload,
@@ -82,6 +87,9 @@ import type {
   SensorTelemetryPayload,
   HookAuditPayload,
   HookCoveragePayload,
+  TokenFailedPayload,
+  WagIssuedPayload,
+  WagRequestPayload,
 } from "./protocol";
 import {
   coverageDegradations,
@@ -130,6 +138,9 @@ function verifyProtocol(challenger: Challenger): boolean {
   return protocol === "p2p" && (service === "register" || service === "auth");
 }
 
+/** A field of an incoming message, ignored unless it is text. */
+const asText = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+
 interface PendingConnection {
   sender: AgentSender;
   sessionId: string;
@@ -148,6 +159,11 @@ interface ConnectedActor {
   sender: AgentSender;
   /** The Actor's own public-key VaultysId, from the completed handshake — used to verify anything they sign afterward (cert_status_request). */
   remoteVid: VaultysId;
+  /**
+   * The completed `auth` challenge: what a token request on this connection is proven against. The bytes
+   * the client sent, not ours: another implementation may encode the same challenge differently.
+   */
+  authChallenge: Uint8Array;
   connectedAt: Date;
   lastSeen: Date;
 }
@@ -157,6 +173,7 @@ interface ConnectedActor {
 interface AwaitingApproval {
   did: string;
   registrationId: string;
+  authChallenge: Uint8Array;
 }
 
 /** In-flight `service: "certificate"` exchange (trust doc §3.2b) — mirrors `PendingConnection`
@@ -383,6 +400,7 @@ export class ControlPlaneWSServer {
           kind: approved.kind,
           sender,
           remoteVid,
+          authChallenge: awaiting.authChallenge,
           connectedAt: new Date(),
           lastSeen: new Date(),
         });
@@ -487,6 +505,12 @@ export class ControlPlaneWSServer {
         return;
       case "hook_coverage":
         void this.handleHookCoverage(sender, message.payload as HookCoveragePayload);
+        return;
+      case "wag_request":
+        void this.handleTokenMessage(sender, message, (actor) => this.issueWag(actor, message));
+        return;
+      case "access_token_request":
+        void this.handleTokenMessage(sender, message, (actor) => this.issueAccessToken(actor, message));
         return;
       default:
         this.sendError(sender, `Unhandled message type: ${message.type}`);
@@ -628,6 +652,7 @@ export class ControlPlaneWSServer {
           kind: existing.kind,
           sender,
           remoteVid: contact,
+          authChallenge: new Uint8Array(Buffer.from(payload.data, "base64")),
           connectedAt: new Date(),
           lastSeen: new Date(),
         });
@@ -688,7 +713,7 @@ export class ControlPlaneWSServer {
           targetId: did,
         });
       }
-      this.awaitingApproval.set(sender, { did, registrationId });
+      this.awaitingApproval.set(sender, { did, registrationId, authChallenge: new Uint8Array(Buffer.from(payload.data, "base64")) });
 
       this.sendMessage(sender, "registration_pending", {
         registrationId,
@@ -708,6 +733,57 @@ export class ControlPlaneWSServer {
     clearTimeout(pending.timer);
     this.pending.delete(pending.sender);
     logger.warn({ sessionId: pending.sessionId, reason }, "Handshake failed");
+  }
+
+  // ─── Tokens (docs/WAG_TOKENS.md §5.2) ────────────────────────────────────
+
+  private async handleTokenMessage(
+    sender: AgentSender,
+    message: ProtocolMessage,
+    run: (actor: ConnectedActor) => Promise<void>
+  ): Promise<void> {
+    const did = this.connectedBySender.get(sender);
+    const actor = did ? this.connected.get(did) : undefined;
+    // A newer connection of the same Actor replaces its entry. This one's handshake is then not the one on
+    // record, so a proof made against it could not verify anyway.
+    if (!actor || actor.sender !== sender) {
+      this.sendError(sender, "Not authenticated");
+      return;
+    }
+    try {
+      await run(actor);
+    } catch (err) {
+      const error = toOAuthError(err);
+      if (error.code === "server_error") logger.error({ err, did }, "Token request failed");
+      this.sendMessage(sender, "token_failed", {
+        inReplyTo: message.messageId,
+        error: error.code,
+        reason: error.message,
+      } satisfies TokenFailedPayload);
+    }
+  }
+
+  private async issueWag(actor: ConnectedActor, message: ProtocolMessage): Promise<void> {
+    const { audience, scope } = (message.payload ?? {}) as WagRequestPayload;
+    const issued = await issueWagFor(actor.did, { audience: asText(audience), scope: asText(scope) });
+    this.sendMessage(actor.sender, "wag_issued", {
+      inReplyTo: message.messageId,
+      ...issued,
+    } satisfies WagIssuedPayload);
+  }
+
+  private async issueAccessToken(actor: ConnectedActor, message: ProtocolMessage): Promise<void> {
+    const request = (message.payload ?? {}) as AccessTokenRequestPayload;
+    const token = await exchangeWag({
+      assertion: asText(request.assertion) ?? "",
+      resource: asText(request.resource),
+      scope: asText(request.scope),
+      proof: { holder: actor.remoteVid, challenge: actor.authChallenge, statement: asText(request.proof) ?? "" },
+    });
+    this.sendMessage(actor.sender, "access_token_issued", {
+      inReplyTo: message.messageId,
+      ...token,
+    } satisfies AccessTokenIssuedPayload);
   }
 
   // ─── Post-auth messages ──────────────────────────────────────────────────

@@ -49,6 +49,13 @@ export type ProtocolMessageType =
   // enforcing Actor decided has no kind-agnostic equivalent.
   | "hook_audit"
   | "hook_coverage"
+  // Tokens for a connected Actor (docs/WAG_TOKENS.md §5.2). The connection is
+  // already an authenticated exchange, so no second one is needed.
+  | "wag_request"
+  | "wag_issued"
+  | "access_token_request"
+  | "access_token_issued"
+  | "token_failed"
   | "error";
 
 export interface ProtocolMessage {
@@ -245,6 +252,50 @@ export interface KillSwitchPayload {
   /** The admin's reason, verbatim — surfaced in the client's own logs. */
   reason: string;
   armedAt: string;
+}
+
+/** Ask for a Workload Authorization Grant naming this Actor. */
+export interface WagRequestPayload {
+  /** Where it will be used. Omit for this control plane's own token endpoint. */
+  audience?: string;
+  /** Space-separated. Can only narrow what the Actor holds. */
+  scope?: string;
+}
+
+export interface WagIssuedPayload {
+  /** `messageId` of the request, as an Actor may have several under way. */
+  inReplyTo: string;
+  assertion: string;
+  expiresIn: number;
+}
+
+/** Exchange a grant for an access token, on the strength of this connection's own handshake. */
+export interface AccessTokenRequestPayload {
+  assertion: string;
+  /**
+   * `signVaultysIdProof` (or Go's `SignProof`) over the assertion and the **completed `auth` challenge of
+   * this connection**, as last sent by the client, for the control plane's issuer URL.
+   */
+  proof: string;
+  /** The registered URL of the service the token is for. */
+  resource: string;
+  scope?: string;
+}
+
+/** The token response of RFC 6749 §5.1. */
+export interface AccessTokenIssuedPayload {
+  inReplyTo: string;
+  access_token: string;
+  token_type: string;
+  expires_in: number;
+  scope?: string;
+}
+
+/** Either request was refused. `error` is an OAuth error code. */
+export interface TokenFailedPayload {
+  inReplyTo: string;
+  error: string;
+  reason: string;
 }
 
 export interface CapabilityRegistryChangedPayload {

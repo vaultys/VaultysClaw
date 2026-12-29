@@ -16,9 +16,9 @@ Challenger handshake, and receive certificates they can verify offline.
 |---|---|---|
 | `packages/policy` | Certificate wire format (sign/verify/pack), `AgentCapability`, `CertScope`, resource limits, runtime enforcement gates. Pure, no I/O. | [→](packages/policy/CLAUDE.md) |
 | `packages/trust` | Trust ledger engine: ABAC/multi-certificate permission resolution (`resolvePermission`) over the `CapabilityCertificate` ledger. Pure, no I/O. | [→](packages/trust/CLAUDE.md) |
-| `packages/wag` | Workload Authorization Grants and access tokens bound to a VaultysID: sign, verify, map to and from the ledger. Pure, no I/O. Not wired into the control plane yet. | [→](packages/wag/CLAUDE.md) |
+| `packages/wag` | Workload Authorization Grants and access tokens bound to a VaultysID: sign, verify, map to and from the ledger. Pure, no I/O; the control plane's `lib/oauth/` drives it. | [→](packages/wag/CLAUDE.md) |
 | `packages/shared` | The webhook event catalog + the LLM provider union. Deliberately tiny. | [→](packages/shared/CLAUDE.md) |
-| `packages/controlplane` | The control plane: Next.js App Router admin console + WebSocket server, Prisma/Postgres, the certificate ledger. | [→](packages/controlplane/CLAUDE.md) |
+| `packages/controlplane` | The control plane: Next.js App Router admin console + WebSocket server, Prisma/Postgres, the certificate ledger, the OAuth token endpoints. | [→](packages/controlplane/CLAUDE.md) |
 | `packages/sdk` | TypeScript client for the control plane's protocol — handshake, capability state, certificate-status refresh, `resolvePermission`. The counterpart of `sdk-go/`. | [→](packages/sdk/CLAUDE.md) |
 | `packages/webhook-dispatcher` | Standalone worker: consumes events from BullMQ, signs them (HMAC) and POSTs to endpoints; also fans out to Apprise notification channels. | [→](packages/webhook-dispatcher/CLAUDE.md) |
 | `packages/videos` | Narrated demo videos of the console: Playwright drives the real control plane on its own stack (`docker/video.env`, 3013 / ws 8093 / pg 5436) with a live simulated fleet, then a Remotion intro/outro + ffmpeg mix. Same pipeline as VaultysHub's. | [→](packages/videos/CLAUDE.md) |
@@ -91,7 +91,7 @@ on a missing `PrismaClient` export.
 
 Clients connect to the control plane via WebSocket. Messages follow the typed envelope in
 `packages/controlplane/lib/protocol.ts` — deliberately small: identity, registration, the
-certificate/status protocol, `actor_config`, `sensor_telemetry`, and `hook_audit` / `hook_coverage` (vaultysclaw-hooks' decision trail and per-harness coverage).
+certificate/status protocol, `actor_config`, `sensor_telemetry`, tokens (`wag_request`, `access_token_request`), and `hook_audit` / `hook_coverage` (vaultysclaw-hooks' decision trail and per-harness coverage).
 
 **Actor lifecycle**:
 
@@ -142,7 +142,7 @@ grant **org-wide** or **per-workspace** and put it all back with no certificate 
 - **Humans are always exempt.** `admin_console_access` is itself a certificate capability, so a
   switch that covered humans would lock every admin out of the only UI that can disarm it.
 
-See `packages/controlplane/CLAUDE.md` → "Kill switches" for the four enforcement points and the
+See `packages/controlplane/CLAUDE.md` → "Kill switches" for the five enforcement points and the
 sensor-telemetry tradeoff.
 
 ## Webhooks & Notification Channels
@@ -203,7 +203,8 @@ Note `stripSensitive` matches the substring `apikey` case-insensitively, so a bo
 | `BULLMQ_PREFIX` | webhook-dispatcher | Must match the producer's prefix (`vaultysclaw-controlplane`) |
 | `WEBHOOK_TIMEOUT_MS` | webhook-dispatcher | Per-endpoint delivery timeout (default 10000) |
 | `APPRISE_API_URL` | controlplane, webhook-dispatcher | Self-hosted Apprise API base URL. Unset turns Notification Channels off entirely; webhook delivery is unaffected. |
-| `NEXTAUTH_URL` / `APP_URL` | controlplane | Browser-facing base URL; used to build `adminUrl` deep links (`APP_URL` wins) |
+| `NEXTAUTH_URL` / `APP_URL` | controlplane | Browser-facing base URL; used to build `adminUrl` deep links, and as the token issuer (`APP_URL` wins) |
+| `WAG_ALLOW_LOOPBACK_HTTP` | controlplane | `1` accepts a plain-http loopback URL as token issuer. Tokens are off unless `APP_URL`/`NEXTAUTH_URL` is a bare `https` origin or this is set. |
 | `NEXTAUTH_SECRET` | controlplane | NextAuth session secret |
 | `CONTROLPLANE_BOOTSTRAP_TOKEN` | controlplane | First-admin setup token. While no human exists, registration requires `/login?setup=<token>`; unset, one is generated at boot and printed in the server log (`lib/bootstrap-token.ts`). |
 | `CONTROLPLANE_PORT` / `CONTROLPLANE_WS_PORT` | controlplane | HTTP + WebSocket ports (defaults 3001 / 8081) |

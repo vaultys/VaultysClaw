@@ -129,6 +129,9 @@ importers:
       '@vaultysclaw/trust':
         specifier: workspace:*
         version: link:../trust
+      '@vaultysclaw/wag':
+        specifier: workspace:*
+        version: link:../wag
       bullmq:
         specifier: ^5.80.0
         version: 5.80.0(supports-color@8.1.1)

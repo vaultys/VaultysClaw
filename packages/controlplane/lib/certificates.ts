@@ -17,7 +17,7 @@ import {
   type CertScope,
   type ResourceLimits,
 } from "@vaultysclaw/policy";
-import { CapabilityCertificateDAO, ServerIdentityDAO } from "@/db";
+import { CapabilityCertificateDAO, ServerIdentityDAO, type CreateCertificateInput } from "@/db";
 import type { CapabilityCertificate } from "@prisma/client";
 
 export interface IssueCapabilityGrantInput {
@@ -39,6 +39,11 @@ export interface IssueCapabilityGrantInput {
 export async function issueCapabilityGrant(
   input: IssueCapabilityGrantInput
 ): Promise<CapabilityCertificate> {
+  return CapabilityCertificateDAO.create(await signCapabilityGrant(input));
+}
+
+/** Sign a capability grant without storing it. */
+async function signCapabilityGrant(input: IssueCapabilityGrantInput): Promise<CreateCertificateInput> {
   const vid = await ServerIdentityDAO.getServerVaultysId();
   const certId = input.certId ?? randomUUID();
 
@@ -53,7 +58,7 @@ export async function issueCapabilityGrant(
     expiresAt: input.expiresAt,
   });
 
-  return CapabilityCertificateDAO.create({
+  return {
     id: certId,
     agentDid: input.agentDid,
     workspaceId: input.workspaceId,
@@ -64,7 +69,7 @@ export async function issueCapabilityGrant(
     requestCertificate: input.requestCert,
     expiresAt: input.expiresAt,
     issuedBy: input.issuedBy,
-  });
+  };
 }
 
 /**
@@ -92,7 +97,11 @@ async function signSystemRequestCert(
  * new agent's *initial* grant; a future agent-requested top-up would use
  * {@link issueCapabilityGrant} directly with the agent's own signed request.
  */
-export async function issueAdminGrant(input: {
+export async function issueAdminGrant(input: AdminGrantInput): Promise<CapabilityCertificate> {
+  return CapabilityCertificateDAO.create(await signAdminGrant(input));
+}
+
+export interface AdminGrantInput {
   agentDid: string;
   workspaceId?: string | null;
   capabilities: AgentCapability[];
@@ -101,13 +110,16 @@ export async function issueAdminGrant(input: {
   resourceLimits?: ResourceLimits | null;
   expiresAt: number | null;
   issuedBy: string;
-}): Promise<CapabilityCertificate> {
+}
+
+/** {@link issueAdminGrant} without the write, for a caller that stores it in its own transaction. */
+export async function signAdminGrant(input: AdminGrantInput): Promise<CreateCertificateInput> {
   const requestCert = await signSystemRequestCert(
     input.agentDid,
     input.capabilities,
     `admin-grant-${Date.now()}`
   );
-  return issueCapabilityGrant({
+  return signCapabilityGrant({
     agentDid: input.agentDid,
     workspaceId: input.workspaceId,
     capabilities: input.capabilities,

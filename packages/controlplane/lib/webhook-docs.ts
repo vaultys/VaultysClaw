@@ -18,6 +18,9 @@ import {
   proxyConfigPayload,
   workspacePayload,
   killSwitchPayload,
+  externalAgentPayload,
+  tokenRefusedPayload,
+  trustedIssuerPayload,
 } from "./webhook-payloads";
 
 // ── Representative sample domain objects ────────────────────────────────────
@@ -88,6 +91,18 @@ const sampleCustomCapability = {
   group: "Finance",
   createdBy: "did:vaultys:0071ec50c977d4e05682764806c7fc03556de6af",
   createdAt: "2026-07-16T09:15:00.000Z",
+};
+
+const sampleTrustedIssuer = {
+  id: "iss_5e2d8c",
+  name: "Acme agents",
+  issuer: "https://agents.example.com",
+  tenantClaimName: "organization_id",
+  tenantClaimValue: "org_42",
+  defaultCapabilities: ["api_call"],
+  workspaceId: "ws_9f3a2b",
+  maxAgents: 100,
+  isActive: true,
 };
 
 // ── event type → example payload (mirrors the emission sites) ───────────────
@@ -219,6 +234,22 @@ const EXAMPLE_PAYLOADS: Record<string, Record<string, unknown>> = {
     },
     { workspaceName: "Default" }
   ),
+
+  "issuer.trusted": trustedIssuerPayload(sampleTrustedIssuer),
+  "issuer.removed": trustedIssuerPayload(sampleTrustedIssuer),
+  "external_agent.admitted": externalAgentPayload(
+    { did: "urn:wag:Kx3v0vWc7p0bqk1o4iB1l9n6X8y2T5uZr3sQeHdMfGg", name: "Invoice assistant", kind: "external" },
+    sampleTrustedIssuer,
+    "agent_01hq8z",
+    ["api_call"]
+  ),
+  "external_agent.cap_reached": trustedIssuerPayload(sampleTrustedIssuer),
+  "token.refused": tokenRefusedPayload({
+    issuer: "https://agents.example.com",
+    subject: "agent_01hq8z",
+    resource: "https://api.example.com",
+    reason: "proof_required",
+  }),
 
   "workspace.created": workspacePayload({
     ...sampleWorkspace,

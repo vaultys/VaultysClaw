@@ -223,6 +223,7 @@ export function customCapabilityPayload(c: AnyRecord): AnyRecord {
     label: c.label,
     description: c.description ?? null,
     group: c.group ?? null,
+    requiresVerified: c.requiresVerified ?? false,
     createdBy: c.createdBy ?? null,
     createdAt: c.createdAt ?? null,
   };
@@ -433,4 +434,48 @@ export function harnessCoverageDegradedPayload(
     degraded: degradations.map((d) => ({ harness: d.vendor, from: d.from, to: d.to, reasons: [...d.reasons] })),
     coverage: after.vendors.map((v) => ({ harness: v.vendor, level: v.level })),
   };
+}
+
+// ─── WAG tokens (docs/WAG_TOKENS.md) ───────────────────────────────────────
+
+/** A trusted agent platform. Its key set is public, but long and of no use to a reader. */
+export function trustedIssuerPayload(row: AnyRecord): AnyRecord {
+  return {
+    id: row.id,
+    name: row.name,
+    issuer: row.issuer,
+    tenant: row.tenantClaimName ? `${row.tenantClaimName}=${row.tenantClaimValue}` : null,
+    defaultCapabilities: row.defaultCapabilities,
+    workspaceId: row.workspaceId,
+    maxAgents: row.maxAgents,
+    isActive: row.isActive,
+  };
+}
+
+/** `name` is the platform's own text for its agent: for display, never proof of who it is. */
+export function externalAgentPayload(
+  actor: AnyRecord,
+  issuer: AnyRecord,
+  subject: string,
+  capabilities: readonly string[]
+): AnyRecord {
+  return {
+    did: actor.did,
+    name: actor.name,
+    kind: actor.kind,
+    platform: issuer.name,
+    issuer: issuer.issuer,
+    subject,
+    grantedCapabilities: [...capabilities],
+  };
+}
+
+/** Never the grant itself: it could still be usable. */
+export function tokenRefusedPayload(r: {
+  issuer: string;
+  subject: string;
+  resource: string | null;
+  reason: string;
+}): AnyRecord {
+  return { issuer: r.issuer, subject: r.subject, resource: r.resource, reason: r.reason };
 }

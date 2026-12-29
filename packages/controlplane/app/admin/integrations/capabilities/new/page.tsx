@@ -103,6 +103,17 @@ export default function NewCapabilityPage() {
           </p>
         </div>
 
+        <div>
+          <label className="flex items-center gap-2 text-sm text-foreground">
+            <input type="checkbox" name="requiresVerified" className="accent-primary-600" />
+            Only for agents that prove their VaultysID
+          </label>
+          <p className="mt-1 text-xs text-foreground-500">
+            An agent that only its platform vouches for never receives this capability in a token, even if
+            its certificate carries it.
+          </p>
+        </div>
+
         <div className="flex items-center gap-2 pt-2">
           <button
             type="submit"

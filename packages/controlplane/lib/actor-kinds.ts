@@ -73,6 +73,13 @@ export const ACTOR_KIND_META: Record<string, ActorKindMeta> = {
     category: "agent",
     enforces: true,
   },
+  // An agent of another platform, introduced by a grant that platform signed
+  // (docs/WAG_TOKENS.md §7.2). It never connects here and may have no VaultysID.
+  external: {
+    label: "external",
+    category: "agent",
+    enforces: false,
+  },
 };
 
 /** Falls back gracefully for a kind string not in the registry yet — open-ended by design
@@ -112,11 +119,13 @@ export const MAX_KIND_LENGTH = 64;
  *    `admin_console_access` — for a human-kind Actor, and `AGENT_CAPABILITIES` (which has neither
  *    console right in it) for everything else.
  *
+ * `external` is refused as well: it states that a trusted platform introduced the Actor, which a client
+ * must not be able to claim for itself.
+ *
  * Unknown kinds stay allowed: `getActorKindMeta` categorises anything not in the registry as an
- * agent, so a kind added by a newer client than this control plane still registers. Only the
- * human category is refused, which is the boundary that carries the two consequences above.
+ * agent, so a kind added by a newer client than this control plane still registers.
  */
 export function isRegisterableKind(kind: string): boolean {
   if (!kind || kind.length > MAX_KIND_LENGTH) return false;
-  return categoryForKind(kind) !== "human";
+  return categoryForKind(kind) !== "human" && kind !== "external";
 }

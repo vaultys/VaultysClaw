@@ -61,7 +61,7 @@ export default async function CapabilityDetailPage({
 
       <section className="space-y-4 rounded-xl border border-neutral-200/60 bg-background-100 p-5">
         <div>
-          <h2 className="text-sm font-medium text-foreground">Presentation</h2>
+          <h2 className="text-sm font-medium text-foreground">Settings</h2>
           <p className="mt-1 text-xs leading-5 text-foreground-500">
             The name is immutable &mdash; renaming would silently change which grants resolve, so it
             is expressed as delete-and-recreate, which is what it actually is.
@@ -104,6 +104,16 @@ export default async function CapabilityDetailPage({
               defaultValue={capability.group ?? ""}
               className="w-full rounded-lg border border-neutral-200 bg-background px-3 py-2 text-sm focus:border-primary-400 focus:outline-none focus:ring-2 focus:ring-primary-500/30"
             />
+          </div>
+          <div>
+            <label className="flex items-center gap-2 text-sm text-foreground">
+              <input type="checkbox" name="requiresVerified" defaultChecked={capability.requiresVerified} className="accent-primary-600" />
+              Only for agents that prove their VaultysID
+            </label>
+            <p className="mt-1 text-xs text-foreground-500">
+              An agent that only its platform vouches for never receives this capability in a token, even if
+              its certificate carries it.
+            </p>
           </div>
           <button
             type="submit"

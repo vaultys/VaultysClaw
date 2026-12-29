@@ -884,7 +884,7 @@ decision; `db/kill-switch.dao.ts` is the state.
   third is a deliberate widening. A kill switch must over-include, a deletion must under-include —
   one is reversible and the other revokes for good.
 
-**Four enforcement points, one predicate.** All of them call into `lib/kill-switch.ts`:
+**Five enforcement points, one predicate.** All of them call into `lib/kill-switch.ts`:
 
 1. **`lib/ws-server.ts`'s `handleCertStatusRequest` — the authoritative one.** The signed response,
    not the stored row, is what a holder keeps (same principle as the custom-capability registry
@@ -902,6 +902,8 @@ decision; `db/kill-switch.dao.ts` is the state.
    the status protocol would refuse.
 4. **Both issuance paths** (`app/admin/certificates/actions.ts`, `lib/registrations.ts`): refused
    while armed, rather than minting a real ledger row that authorizes nothing.
+5. **Tokens** (`lib/oauth/`): no WAG and no access token is issued to a covered Actor. Introspection
+   answers `active: false` for the tokens it already holds; elsewhere they live until they expire.
 
 **Consequence worth knowing**: refusing the handshake also cuts off `kind: "sensor"` Actors, so
 workload telemetry stops for the duration of an incident. That was the deliberate choice (a kill
@@ -929,6 +931,47 @@ live in `app/admin/kill-switch/actions.ts`, both starting with `requireAdmin()`.
 **Events**: `killswitch.armed` / `killswitch.disarmed` (group "Kill Switch", registered in
 `lib/webhook-events.ts` — a group missing from that set is subscribable nowhere). `armed` renders
 as Apprise `failure`, the only event in the catalog that does.
+
+## Tokens
+
+The control plane as a token issuer and OAuth authorization server. Design and threat model:
+[`docs/WAG_TOKENS.md`](../../docs/WAG_TOKENS.md). The formats are `packages/wag`; `lib/oauth/` does the I/O.
+
+| File | What |
+|---|---|
+| `exchange.ts` | the token endpoint's logic, shared by HTTP and the WebSocket |
+| `issue.ts` | WAGs for our agents, access tokens, tokens for signed-in humans |
+| `rights.ts` | effective certificates (`resolveCertStatus`), lifetime from the staple TTL |
+| `admission.ts` | first contact with an outside platform's agent |
+| `srp-sessions.ts` | VaultysID exchanges over HTTP |
+| `signing-keys.ts` | our ES256 keys and their rotation |
+| `issuer-keys.ts`, `safe-fetch.ts` | a trusted platform's keys, and the only way we fetch a URL it controls |
+| `introspect.ts`, `metadata.ts`, `config.ts`, `errors.ts`, `refusals.ts`, `admin-input.ts` | as named |
+
+Routes: `app/oauth/{token,vaultysid/challenge,introspect,session}` and `app/.well-known/`. Console:
+Integrations → Tokens.
+
+- **The order of checks in `exchange.ts` matters.** A grant is spent only once its holder is proven, so a
+  thief cannot use it up, and before anything is created, so a replay creates nothing.
+- **The proof's challenge is the bytes the client sent**, never our re-encoding: Go and TypeScript may
+  encode one challenge differently.
+- **`ExternalIdentity` outlives its Actor and its `TrustedIssuer`.** That is what keeps a deleted agent out.
+  Do not add a cascade.
+- **An unknown, paused or forged issuer gets one same answer**, and no event. Anyone can call this endpoint.
+- **The default staple TTL is 0**, so by default only services that use introspection can receive tokens.
+- **Kind `external`** is set by admission alone; `isRegisterableKind` refuses it.
+- Admin changes other than trusting or removing a platform are audited as `tokens.config_updated`, which is
+  not in the webhook catalog.
+
+Limits: VaultysID sessions are in memory, so an agent must finish an exchange on the instance it started it
+on, and there is no per-client rate limit, only a cap on open sessions. Put one in the reverse proxy.
+
+The integration tests wipe the database they are given, so its name must end in `_test`:
+
+```bash
+createdb vaultysclaw_test && DATABASE_URL=…/vaultysclaw_test pnpm --filter @vaultysclaw/controlplane exec prisma migrate deploy
+TEST_DATABASE_URL=…/vaultysclaw_test pnpm --filter @vaultysclaw/controlplane test
+```
 
 ## Scale
 
@@ -1405,8 +1448,8 @@ repeatable tests (see deferred).
   Note for whoever builds it: do **not** carry over the old package's api-keys admin routes, whose
   `list`/`update`/`remove` handlers never call `getAuthContext` at all and are therefore
   unauthenticated.
-- A Docker-gated integration test suite (mirroring the root project's `vitest.config.docker.mjs`
-  pattern) covering the DB layer, the WS handshake, and the admin flows.
+- Database-backed tests for the DB layer and the admin flows. Tokens have theirs
+  (`__tests__/oauth.integration.test.ts`, see "Tokens"), which also covers the WS handshake.
 
 ## Design rules carried over from the rest of the monorepo
 

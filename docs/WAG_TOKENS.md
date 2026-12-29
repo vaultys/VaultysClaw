@@ -1,7 +1,7 @@
 # WAG Tokens with a VaultysID Proof — Design
 
-**Status:** the token library (`packages/wag`, `sdk-go/wag`) is implemented; the control-plane
-endpoints, SDK integration and migrated demos are not. Pinned to
+**Status:** the token library (`packages/wag`, `sdk-go/wag`) and the control plane (`lib/oauth/`) are
+implemented; token exchange (§7.3), SDK integration and migrated demos are not. Pinned to
 [`draft-carleton-workload-authz-grant-02`](https://www.ietf.org/archive/id/draft-carleton-workload-authz-grant-02.txt)
 (2 November 2026), an individual Internet-Draft that may change or be withdrawn.
 
@@ -136,6 +136,9 @@ not empty. `signCert` already works in both languages.
 
 The connection is already an SRP session. The Actor sends `access_token_request` with only the
 WAG and the signed statement, whose `challengeHash` covers the `auth` exchange of that connection.
+`wag_request` obtains the WAG on the same connection.
+
+In both cases `challengeHash` covers the completed challenge exactly as the client last sent it.
 
 ### 5.3 Binding the access token
 
@@ -224,14 +227,16 @@ is no refresh token, as the draft requires.
 |---|---|
 | positive | that value, capped at 300 s |
 | negative (unbounded) | 300 s |
-| `0` (always check live) | issued only for audiences registered as using introspection |
+| `0` (always check live) | 300 s, issued only for audiences registered as using introspection |
+
+**`0` is the default**, so a new installation issues no offline token until an admin raises it.
 
 The demonstrators keep 6 seconds.
 
 ### 6.3 Humans
 
 A human's authenticated session requests an access token directly: same format, `assurance:
-"verified"`, no WAG. Humans remain exempt from kill switches.
+"verified"`, no WAG (`POST /oauth/session`). Humans remain exempt from kill switches.
 
 ## 7. Accepting other platforms
 
@@ -241,7 +246,8 @@ An admin registers an issuer once. Checks on each WAG, in order:
 
 1. `typ` is `oauth-wag+jwt`.
 2. `iss` equals a registered issuer exactly, together with its distinguishing claim if it has one.
-   At most one registration can match; the database enforces it.
+   At most one registration can match: the database refuses duplicates, the console refuses overlaps, and
+   a grant that still matches two is refused.
 3. The signature verifies under a key of **that registration**. `alg` must match the key; `none`
    and HMAC are refused. Keys or key URLs inside the token are never used.
 4. `aud` is our issuer, as a string or a one-element array. Anthropic sends an array.
@@ -250,7 +256,9 @@ An admin registers an issuer once. Checks on each WAG, in order:
    store it in Postgres because Redis is optional here.
 7. `resource` is a registered service. `scope`, if present, can only narrow.
 
-Key fetching is HTTPS only, refuses private addresses, follows no cross-host redirect, and uses a
+Only then is the grant marked as used, so neither a thief nor a mistake can use it up.
+
+Key fetching is HTTPS only, refuses private addresses, follows no redirect, and uses a
 metadata document only if its `issuer` is identical to the registered one.
 
 ### 7.2 First contact
@@ -259,12 +267,13 @@ The draft forbids requiring per-agent registration. So an unknown agent from a t
 admitted at once, with that issuer's **default profile**:
 
 - an Actor is created with kind `external` and a synthetic identifier,
-  `urn:wag:<base64url SHA-256(iss ‖ "\n" ‖ sub)>`;
+  `urn:wag:<base64url SHA-256(JSON [iss, customer claim, sub])>`;
 - a normal ledger certificate is issued from the profile, so this agent can be inspected, narrowed
   or revoked like any other;
 - each registration has a cap on new agents. Beyond it, the request fails and an event is raised.
 
-A revoked agent stays revoked: its Actor exists, so the profile is not applied again. An empty
+A revoked agent stays revoked: its Actor exists, so the profile is not applied again. A deleted one stays
+out too, even if its platform is removed and trusted again, until an admin allows it. An empty
 profile is valid, and means "admit nobody until an admin grants something".
 
 `nickname` is stored for display, truncated to 64 characters, marked as platform-provided, and never
@@ -290,9 +299,10 @@ Token exchange is off until an admin maps an OIDC issuer and subject to one Acto
 | `/.well-known/oauth-authorization-server` | AS metadata (RFC 8414), including `authorization_grant_profiles_supported` |
 | `/.well-known/openid-configuration` | issuer metadata, the form Anthropic reads |
 | `/.well-known/jwks.json` | public keys |
-| `POST /oauth/token` | JWT bearer grant, token exchange |
+| `POST /oauth/token` | JWT bearer grant; token exchange (not implemented yet) |
 | `POST /oauth/vaultysid/challenge` | §5.1 step 1 |
 | `POST /oauth/introspect` | authenticated services only |
+| `POST /oauth/session` | a signed-in human's access token (JSON body) |
 
 Metadata adds `vaultysid_challenge_endpoint` and `vaultysid_did`.
 
@@ -302,8 +312,8 @@ the platform, without revealing which issuers are trusted.
 **HTTPS.** The draft requires an `https` issuer. Local stacks run on `http://localhost`, so the
 library accepts that only for a loopback host and only with an explicit option, never by default.
 
-**Keys** are stored encrypted (`lib/vault.ts`). A new key is published before it is used, and the
-old one stays published until its last token has expired.
+**Keys** are stored encrypted (`lib/vault.ts`). A new key is published ten minutes before it is used, and
+the old one for an hour after. After a leak, an admin replaces all keys at once.
 
 ## 9. Code layout
 
@@ -316,7 +326,7 @@ old one stays published until its last token has expired.
 
 Everything tied to the draft stays inside `packages/wag`, so a new revision touches one package.
 
-New tables: `TrustedIssuer`, `ExternalIdentity` (unique on issuer and subject), `UsedAssertion`
+New tables: `TrustedIssuer`, `ExternalIdentity` (unique on issuer, customer claim and subject), `UsedAssertion`
 (unique on issuer and `jti`, purged after expiry), `TokenAudience`, `SigningKey`, `IssuedToken`
 (metadata only, never the token).
 

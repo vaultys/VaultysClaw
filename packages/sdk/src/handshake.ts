@@ -1,13 +1,15 @@
 /**
- * The two Challenger exchanges an Actor runs against the control plane.
+ * The Challenger exchanges an Actor runs against the control plane.
  *
- * Both use protocol `"p2p"`; they differ only in `service`:
+ * All use protocol `"p2p"`; they differ only in `service`:
  *
  * - `"auth"`       — proves identity when the connection opens.
  * - `"certificate"`— issues a capability certificate, started by the control
  *                    plane after an admin approves (trust doc §3.2b).
+ * - `"wag"`        — proves identity at an OAuth token endpoint, over HTTP
+ *                    (docs/WAG_TOKENS.md §5.1).
  *
- * The client is the **initiator** (`pk1`) in both. The control plane hard-rejects
+ * The client is the **initiator** (`pk1`) in all of them. The control plane hard-rejects
  * a certificate exchange whose service string is anything other than
  * `"certificate"`.
  */
@@ -16,7 +18,7 @@ import { Challenger, VaultysId, crypto } from "@vaultys/id";
 
 const Buf = crypto.Buffer;
 
-export type HandshakeService = "auth" | "certificate";
+export type HandshakeService = "auth" | "certificate" | "wag";
 
 /**
  * One side of a Challenger exchange, wrapping the base64 encode/decode the wire

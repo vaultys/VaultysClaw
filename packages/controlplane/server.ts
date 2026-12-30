@@ -12,6 +12,11 @@ import { WebSocketServer } from "ws";
 import pino from "pino";
 import { ServerIdentityDAO, WorkspaceDAO } from "./db";
 import { ControlPlaneWSServer, setWSServerInstance } from "./lib/ws-server";
+import { ensureBootstrapToken } from "./lib/bootstrap-token";
+import { getOAuthConfig } from "./lib/oauth/config";
+import { toOAuthError } from "./lib/oauth/errors";
+import { ensureSigningKey } from "./lib/oauth/signing-keys";
+import { UserLoginChannel } from "./lib/user-login-channel";
 
 const logger = pino({ name: "controlplane" });
 
@@ -26,8 +31,30 @@ async function main() {
   await app.prepare();
 
   await ServerIdentityDAO.ensureServerIdentity();
+  await ensureSigningKey();
+  try {
+    logger.info({ issuer: getOAuthConfig().issuer }, "Token issuer ready");
+  } catch (err) {
+    logger.warn(
+      { reason: toOAuthError(err).reason },
+      "Tokens are off: APP_URL must be a bare https origin (for a local stack, set WAG_ALLOW_LOOPBACK_HTTP=1)"
+    );
+  }
   const workspace = await WorkspaceDAO.ensureDefault();
   logger.info({ workspace: workspace.slug }, "Default workspace ready");
+
+  // No human yet: the first one to register becomes admin, so registration needs the setup token
+  // (lib/bootstrap-token.ts). Printed once, here, and nowhere else.
+  const setupUrl = await ensureBootstrapToken(
+    await UserLoginChannel.hasAnyHuman(),
+    process.env.APP_URL || process.env.NEXTAUTH_URL || `http://localhost:${PORT}`
+  );
+  if (setupUrl) {
+    logger.warn(
+      { setupUrl },
+      "No administrator yet — open this one-time setup URL to register the first admin. It changes on every restart until an admin exists."
+    );
+  }
 
   const httpServer = createServer((req, res) => {
     handle(req, res, parse(req.url!, true)).catch((err) => {

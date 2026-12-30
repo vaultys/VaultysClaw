@@ -105,6 +105,17 @@ the Model Registry, OIDC/Entra ID single sign-on, the Access Portal shell, and t
   endpoint that does not exist here should not advertise that it exists elsewhere) and serves the
   login branch everywhere. Gating the whole route — which it did — also locked out every human whose
   only credential *is* a browser-held key, i.e. everyone who registered through SSO.
+  **The wallet QR route (`/api/public/user/p2p-connect`) had the same hole** and is now gated the
+  same way — but since it is the only path a production install has to its first admin, both
+  routes' register branch opens with the deployment's **setup token** (`?setup=…`,
+  `lib/bootstrap-token.ts`): `CONTROLPLANE_BOOTSTRAP_TOKEN`, or one generated at boot while no human
+  exists, printed once to the server log as a `/login?setup=…` URL and stored only as a sha256.
+  Dev/simulator (`isBrowserBootstrapEnabled`) need no token. The invite routes check the invitation
+  before creating anything, so an arbitrary token no longer opens a PeerJS channel per request.
+  **A login only ever completes on a COMPLETE Challenger handshake.** The QR path used to accept a
+  wallet that went silent at STEP1 as "identity already proven"; at STEP1 only the server has
+  signed, and the peer's `pk1` is an unsigned claim — so that let anyone log in as any human whose
+  public key they knew. Never reintroduce a timeout or partial-state success path there.
   `NEXT_PUBLIC_ALLOW_DEV_LOGIN=1` is the explicit opt-in for the closed branch, used only by the
   simulator demo stack; being `NEXT_PUBLIC_` it is inlined at build time, so a production image built
   without it cannot have the path switched on by an environment variable later.
@@ -257,6 +268,27 @@ the Model Registry, OIDC/Entra ID single sign-on, the Access Portal shell, and t
   authenticated identity (`connectedBySender`), never the client-claimed `agentId` field the Go
   sensor also sets on the envelope. Also merges the batch's `Device.hostname`/`os` into the Actor's
   `kindConfig` (`ActorDAO.mergeKindConfig`) — kind-specific fields don't get their own columns.
+- **`handleHookAudit`** (also `lib/ws-server.ts`) — the second kind-specific message: a
+  `kind: "harness"` Actor running `vaultysclaw-hooks` ships its tool-call decision trail
+  (docs/HARNESS_HOOKS.md). Accepted only from an authenticated harness, attributed to the
+  connection's DID, validated by `lib/hook-audit.ts` (unknown fields dropped, strings clipped,
+  future timestamps clamped, ≤500 per batch) and stored in `HookAuditEvent` with
+  `createMany({ skipDuplicates })` on `(actorDid, eventId)` — the agent delivers at least once.
+  Shown by `components/harness/HookAuditPanel.tsx` on the Actor page, which keeps "would refuse"
+  (observe mode) visibly distinct from "blocked". **Display-only**: the host's own account of what it
+  enforced, never an input to a decision. Each *newly inserted* blocked row raises
+  `harness.tool_denied` (`createManyAndReturn` with `skipDuplicates`, so a redelivered batch raises
+  nothing), capped at `MAX_DENIAL_EVENTS_PER_BATCH` with the remainder counted in `moreInBatch` —
+  an agent retrying a refused call in a loop must not become a webhook flood. Observe-mode
+  "would refuse" rows never raise it.
+- **`handleHookCoverage`** — same gate, for `hook_coverage`: the host's per-harness level
+  (enforcing / partial / observe / ungoverned), computed on the host by the same code `doctor`
+  prints. `parseHookCoverage` reads an unknown level as *ungoverned* and only ever reports tamper
+  resistance at machine scope; the latest report per Actor lives in `HookCoverage` (one row,
+  upserted). The panel labels a report older than 30 minutes as stale rather than current. A
+  report that is worse than the previous one (`coverageDegradations`: a lower level, an
+  ungoverned harness on a first report, enforce → observe, machine → user scope) raises
+  `harness.coverage_degraded`; an uninstalled harness or an improvement raises nothing.
 - **`app/admin/sensors/{page.tsx,[did]/page.tsx}`** (ported from `packages/control-plane`'s
   fleet-monitoring page) — a list (stat cards: sensor count, online now via
   `getWSServerInstance().isConnected`, total/shadow workloads via `SHADOW_THRESHOLD =
@@ -764,10 +796,8 @@ may hold a name; what it *permits* is decided by whichever application binds an 
   is the authoritative propagation path: deleting a registry row stops those grants resolving on
   every holder's next refresh, whether or not the revocation reached them. `deliverApprovedCapabilities`
   re-filters too, so a reconnect can't re-hydrate a name deleted while the Actor was offline.
-  - **One place it can't hold, and says so**: `lib/actor-config.ts`'s `grantToken` is a packcert
-    whose capabilities are *inside* the signature, so a stale name can't be filtered out without
-    re-minting under a new id. That grant is **withheld** with an admin-visible warning instead —
-    same shape as the existing challenger-format refusal.
+  - The host grant of an enforcing kind follows the same rule: `lib/actor-config.ts` builds it from
+    `effectiveCertificates`, so a deleted name is absent from the next push.
 - **Deletion is a mass revoke and the UI says so.** `app/admin/integrations/capabilities/[id]`
   shows the affected-grant count, requires the name typed to confirm, then revokes each affected
   certificate and pushes `actor_config` to connected holders. Steps beyond the delete are belt and
@@ -852,7 +882,7 @@ decision; `db/kill-switch.dao.ts` is the state.
   third is a deliberate widening. A kill switch must over-include, a deletion must under-include —
   one is reversible and the other revokes for good.
 
-**Four enforcement points, one predicate.** All of them call into `lib/kill-switch.ts`:
+**Five enforcement points, one predicate.** All of them call into `lib/kill-switch.ts`:
 
 1. **`lib/ws-server.ts`'s `handleCertStatusRequest` — the authoritative one.** The signed response,
    not the stored row, is what a holder keeps (same principle as the custom-capability registry
@@ -870,6 +900,8 @@ decision; `db/kill-switch.dao.ts` is the state.
    the status protocol would refuse.
 4. **Both issuance paths** (`app/admin/certificates/actions.ts`, `lib/registrations.ts`): refused
    while armed, rather than minting a real ledger row that authorizes nothing.
+5. **Tokens** (`lib/oauth/`): no WAG and no access token is issued to a covered Actor. Introspection
+   answers `active: false` for the tokens it already holds; elsewhere they live until they expire.
 
 **Consequence worth knowing**: refusing the handshake also cuts off `kind: "sensor"` Actors, so
 workload telemetry stops for the duration of an incident. That was the deliberate choice (a kill
@@ -881,13 +913,16 @@ connected Actors and then closes their sockets. The push matters on its own — 
 held certificate `revoked` locally on receipt, so a cooperating holder stops authorizing before the
 socket drops. Closing is the cheap part; a modified binary reconnects regardless, which is exactly
 why the handshake refusal and the signed status, not the disconnect, are what enforce this
-(docs/CERTIFICATE_WEB_OF_TRUST.md §1). Disarming pushes nothing: those sockets are already gone and
+(docs/CERTIFICATE_WEB_OF_TRUST.md §1). A `proxy` or `harness` decides offline, so it is
+first pushed an `actor_config` whose grant is empty; `deleteActorAction` does the same. Disarming pushes nothing: those sockets are already gone and
 their clients come back on their own.
 
 **Caching.** The armed set is cached in-process for 5 s with explicit invalidation on every
 arm/disarm, mirroring `CustomCapabilityDAO`'s name cache and for the same reason — see Scale below.
-The HTTP and WS servers share one process (`server.ts`), so a Server Action's invalidation reaches
-the status handler; the TTL only bounds out-of-band changes.
+The TTL only bounds out-of-band changes. Any such cache must be a `sharedCache` (`lib/shared-cache.ts`): a
+production build loads each module twice, once for `server.ts` and once in Next.js's bundle, so a module
+variable cleared by a Server Action stays full on the socket side. An armed switch then disconnects nobody.
+Tests and dev do not show it.
 
 **UI**: `components/KillSwitchPanel.tsx` (one component, both scopes) on `/admin/settings` and a
 workspace's Overview tab, plus a persistent red banner in `app/admin/layout.tsx` so an armed switch
@@ -897,6 +932,68 @@ live in `app/admin/kill-switch/actions.ts`, both starting with `requireAdmin()`.
 **Events**: `killswitch.armed` / `killswitch.disarmed` (group "Kill Switch", registered in
 `lib/webhook-events.ts` — a group missing from that set is subscribable nowhere). `armed` renders
 as Apprise `failure`, the only event in the catalog that does.
+
+## Tokens
+
+The control plane as a token issuer and OAuth authorization server. Design and threat model:
+[`docs/WAG_TOKENS.md`](../../docs/WAG_TOKENS.md). The formats are `packages/wag`; `lib/oauth/` does the I/O.
+
+| File | What |
+|---|---|
+| `exchange.ts` | the token endpoint's logic, shared by HTTP and the WebSocket |
+| `token-exchange.ts` | RFC 8693: a mapped workload's OIDC token in, a WAG out |
+| `issue.ts` | WAGs for our agents, access tokens, tokens for signed-in humans |
+| `rights.ts` | effective certificates (`resolveCertStatus`), lifetime from the staple TTL |
+| `admission.ts` | first contact with an outside platform's agent |
+| `srp-sessions.ts` | VaultysID exchanges over HTTP |
+| `signing-keys.ts` | our ES256 keys and their rotation |
+| `issuer-keys.ts`, `safe-fetch.ts` | a trusted platform's keys, and the only way we fetch a URL it controls |
+| `inspect.ts` | the token inspector: runs the real checks and says which one failed |
+| `claude.ts` | what identifies a Claude organization, for the guided setup |
+| `introspect.ts`, `metadata.ts`, `config.ts`, `errors.ts`, `refusals.ts`, `admin-input.ts` | as named |
+
+Routes: `app/oauth/{token,vaultysid/challenge,introspect,session}` and `app/.well-known/`. Console:
+Integrations → Token issuers and Connected services (`?tab=tokens` still opens the first).
+
+- **Host grants** (`lib/actor-config.ts`, design §6.4) are what `proxy` and `harness` enforce. One is always
+  sent, empty when the Actor has no right: never return null instead, or a revocation reaches nobody. It
+  carries the newest effective certificate only. A renewal (`actor_config_request`) is recorded as a status
+  check and otherwise not logged.
+- **The inspector must stay read-only and silent.** It calls `verifyAssertion`, `verifyAccessToken` and
+  `withdrawn`, never a copy of their rules, spends no grant and admits no agent. A pasted token may still be
+  usable: never log it, audit it or put it in a URL.
+- **The Actor page opens with three lines** (`lib/actor-identity.ts`): issued by, key proven, allowed to.
+  They use `effectiveCertificates`, so they say what a token would carry and not what the ledger row says.
+
+- **The order of checks in `exchange.ts` matters.** A grant is spent only once its holder is proven, so a
+  thief cannot use it up, and before anything is created, so a replay creates nothing.
+- **The proof's challenge is the bytes the client sent**, never our re-encoding: Go and TypeScript may
+  encode one challenge differently.
+- **`ExternalIdentity` outlives its Actor and its `TrustedIssuer`.** That is what keeps a deleted agent out.
+  Do not add a cascade.
+- **An unknown, paused or forged issuer gets one same answer**, and no event. Anyone can call this endpoint.
+- **The default staple TTL is 0**, so by default only services that use introspection can receive tokens.
+- **A WAG of ours without `cnf.vid`** can only come from token exchange. `exchange.ts` accepts it, and
+  `introspect.ts` keeps its tokens active, only while a `WorkloadIdentity` maps that Actor.
+- **Kinds `external` and `workload`** are set by admission and by mapping alone; `isRegisterableKind`
+  refuses them.
+- Admin changes other than trusting or removing a platform are audited as `tokens.config_updated`, which is
+  not in the webhook catalog.
+
+- **Turbopack (Next 16.3) can delete a null check.** When a function's every `return` is a call to an async
+  function of the same module (`return run();`), it takes the awaited result as always truthy and drops the
+  `if (!result)` branch, in the production build only: tests and `tsx` pass. Write `return await run();`, and
+  try a new refusal path against a real build.
+
+Limits: VaultysID sessions are in memory, so an agent must finish an exchange on the instance it started it
+on, and there is no per-client rate limit, only a cap on open sessions. Put one in the reverse proxy.
+
+The integration tests wipe the database they are given, so its name must end in `_test`:
+
+```bash
+createdb vaultysclaw_test && DATABASE_URL=…/vaultysclaw_test pnpm --filter @vaultysclaw/controlplane exec prisma migrate deploy
+TEST_DATABASE_URL=…/vaultysclaw_test pnpm --filter @vaultysclaw/controlplane test
+```
 
 ## Scale
 
@@ -1373,8 +1470,8 @@ repeatable tests (see deferred).
   Note for whoever builds it: do **not** carry over the old package's api-keys admin routes, whose
   `list`/`update`/`remove` handlers never call `getAuthContext` at all and are therefore
   unauthenticated.
-- A Docker-gated integration test suite (mirroring the root project's `vitest.config.docker.mjs`
-  pattern) covering the DB layer, the WS handshake, and the admin flows.
+- Database-backed tests for the DB layer and the admin flows. Tokens have theirs
+  (`__tests__/oauth.integration.test.ts`, see "Tokens"), which also covers the WS handshake.
 
 ## Design rules carried over from the rest of the monorepo
 

@@ -43,6 +43,21 @@ export type ProtocolMessageType =
   // have been a kind-specific exception in a file whose stated rule is that
   // none belong here.
   | "actor_config"
+  // An enforcing Actor renewing its grant. No payload; answered with an actor_config.
+  | "actor_config_request"
+  // A kind:"harness" Actor's tool-call decisions, recorded by vaultysclaw-hooks
+  // (docs/HARNESS_HOOKS.md) and shipped by its agent. The second kind-specific
+  // message, for the same reason as sensor_telemetry: an audit trail of what an
+  // enforcing Actor decided has no kind-agnostic equivalent.
+  | "hook_audit"
+  | "hook_coverage"
+  // Tokens for a connected Actor (docs/WAG_TOKENS.md §5.2). The connection is
+  // already an authenticated exchange, so no second one is needed.
+  | "wag_request"
+  | "wag_issued"
+  | "access_token_request"
+  | "access_token_issued"
+  | "token_failed"
   | "error";
 
 export interface ProtocolMessage {
@@ -147,11 +162,9 @@ export interface ActorConfigPayload {
    */
   kindConfigToken: string | null;
   /**
-   * The recipient's own capability grant, in packcert form
-   * (`packages/policy`'s `signCapabilityGrantCert`). Null when the Actor holds
-   * no packcert-format certificate — note that a challenger-format one does not
-   * substitute, since it carries no signed metadata and so cannot prove *what*
-   * was granted (§8.1).
+   * What an enforcing Actor (`proxy`, `harness`) may do: a host grant, `<access token>~<seal>`
+   * (`packages/wag`'s `issueHostGrant`, docs/WAG_TOKENS.md §6.4). One without any right is how a
+   * revocation arrives. Null for every other kind.
    */
   grantToken: string | null;
   /** A signed rule set (`lib/proxy-rules.ts`), or null when none is configured. */
@@ -241,6 +254,50 @@ export interface KillSwitchPayload {
   armedAt: string;
 }
 
+/** Ask for a Workload Authorization Grant naming this Actor. */
+export interface WagRequestPayload {
+  /** Where it will be used. Omit for this control plane's own token endpoint. */
+  audience?: string;
+  /** Space-separated. Can only narrow what the Actor holds. */
+  scope?: string;
+}
+
+export interface WagIssuedPayload {
+  /** `messageId` of the request, as an Actor may have several under way. */
+  inReplyTo: string;
+  assertion: string;
+  expiresIn: number;
+}
+
+/** Exchange a grant for an access token, on the strength of this connection's own handshake. */
+export interface AccessTokenRequestPayload {
+  assertion: string;
+  /**
+   * `signVaultysIdProof` (or Go's `SignProof`) over the assertion and the **completed `auth` challenge of
+   * this connection**, as last sent by the client, for the control plane's issuer URL.
+   */
+  proof: string;
+  /** The registered URL of the service the token is for. */
+  resource: string;
+  scope?: string;
+}
+
+/** The token response of RFC 6749 §5.1. */
+export interface AccessTokenIssuedPayload {
+  inReplyTo: string;
+  access_token: string;
+  token_type: string;
+  expires_in: number;
+  scope?: string;
+}
+
+/** Either request was refused. `error` is an OAuth error code. */
+export interface TokenFailedPayload {
+  inReplyTo: string;
+  error: string;
+  reason: string;
+}
+
 export interface CapabilityRegistryChangedPayload {
   reason: "capability_created" | "capability_deleted" | "capability_updated";
   capability?: string;
@@ -271,3 +328,21 @@ export interface SensorTelemetryEvent {
 export interface SensorTelemetryPayload {
   events: SensorTelemetryEvent[];
 }
+
+/**
+ * Mirrors sdk-go/vconn's `HookAuditPayload`. Each event is one vaultysclaw-hooks
+ * spool line, forwarded verbatim by its agent, so the shape is validated on
+ * arrival (`lib/hook-audit.ts`) rather than trusted: it comes from a process
+ * running as the governed user, on the governed machine.
+ */
+export interface HookAuditPayload {
+  events: unknown[];
+}
+
+/**
+ * A vaultysclaw-hooks host's coverage report: per harness, whether it is
+ * enforcing, partial, observe-only or ungoverned (vaultysclaw-hooks'
+ * `internal/coverage`). Like the audit, a claim by the governed host — validated
+ * on arrival by `parseHookCoverage`, displayed, never decided on.
+ */
+export type HookCoveragePayload = unknown;

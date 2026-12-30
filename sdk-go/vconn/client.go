@@ -66,7 +66,41 @@ type ClientConfig struct {
 	// docs/PROXY_ARCHITECTURE.md §9 records in the superseded implementation.
 	OnActorConfig func(ActorConfigPayload)
 
+	// ConfigRefresh, when set, says how often to ask for a fresh actor_config
+	// while connected, on top of the pushes the control plane sends by itself.
+	// Read on every BatchInterval tick, so a changed setting applies at once. See
+	// ConfigRefreshInterval.
+	ConfigRefresh func() time.Duration
+
+	// Outbox, when set, lets a role ship its own message types without this
+	// package knowing them. It is called on every BatchInterval tick, after
+	// queued telemetry, and returns envelopes ready to send plus an ack that is
+	// called once all of them were written to the socket. A failed write skips
+	// the ack and drops the connection, so an Outbox backed by durable storage
+	// re-offers the same envelopes after reconnecting — delivery is
+	// at-least-once, and a receiver must tolerate duplicates.
+	Outbox func() (msgs []Envelope, ack func())
+
+	// OnCertStatusResponse, when set, receives each cert_status_response token
+	// as it arrives, **unverified**. The token is signed by the control plane;
+	// the handler must check it against its pinned anchor
+	// (grant.VerifyStatusResponse) before relying on it. Requests go out through
+	// Outbox. Runs on the read goroutine, like OnActorConfig: do not block.
+	OnCertStatusResponse func(certToken string)
+
 	Logger *slog.Logger
+}
+
+// ConfigRefreshInterval is how often a host that accepts rights up to
+// maxStatusAgeSeconds old should renew them: a third of that, so that two
+// attempts can fail first. Bounded, so that a tiny setting does not hammer the
+// control plane and an unlimited one still notices a missed push within minutes.
+func ConfigRefreshInterval(maxStatusAgeSeconds int) time.Duration {
+	const shortest, longest = 15 * time.Second, 5 * time.Minute
+	if maxStatusAgeSeconds < 0 {
+		return longest
+	}
+	return min(max(time.Duration(maxStatusAgeSeconds)*time.Second/3, shortest), longest)
 }
 
 func (c *ClientConfig) setDefaults() {
@@ -124,6 +158,11 @@ type ClientConn struct {
 	// forget it just because the connection dropped.
 	capMu        sync.Mutex
 	capabilities map[string]bool
+
+	// tokMu guards session: the live connection as far as token requests are
+	// concerned, nil while there is none (see tokens.go).
+	tokMu   sync.Mutex
+	session *tokenSession
 
 	// writeMu serializes writes to the active connection: sendLoop's ticker-driven telemetry
 	// flushes and its background reader's cert-round replies both write to the same *websocket.Conn,
@@ -260,6 +299,10 @@ func (c *ClientConn) connectAndServe(ctx context.Context) (everConnected bool, e
 		return false, fmt.Errorf("dial: %w", err)
 	}
 	defer conn.Close()
+	// Reads below block for as long as an admin takes to approve: only closing
+	// the connection lets a cancelled context end them.
+	stopWatching := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stopWatching()
 
 	// Declare ourselves first and wait for the server's reply — this is
 	// packages/controlplane's actual protocol (lib/ws-server.ts's
@@ -295,6 +338,7 @@ func (c *ClientConn) connectAndServe(ctx context.Context) (everConnected bool, e
 	if err != nil {
 		return false, err
 	}
+	lastRound := initB64
 	initEnv, err := NewEnvelope(MsgAuthChallenge, AuthChallengePayload{SessionID: sessionID, Data: initB64})
 	if err != nil {
 		return false, err
@@ -350,6 +394,7 @@ handshakeLoop:
 				if err := conn.WriteJSON(resp); err != nil {
 					return false, fmt.Errorf("sending handshake response: %w", err)
 				}
+				lastRound = nextB64
 			}
 		case MsgPendingApproval:
 			var payload PendingApprovalPayload
@@ -390,6 +435,8 @@ handshakeLoop:
 		}
 	}
 
+	stopWatching()
+	defer c.openTokenSession(conn, lastRound)()
 	return true, c.sendLoop(ctx, conn)
 }
 
@@ -436,6 +483,17 @@ func (c *ClientConn) sendLoop(ctx context.Context, conn *websocket.Conn) error {
 				if c.cfg.OnActorConfig != nil {
 					c.cfg.OnActorConfig(payload)
 				}
+			case MsgCertStatusResponse:
+				var payload CertStatusPayload
+				if err := env.Decode(&payload); err != nil || payload.CertToken == "" {
+					c.cfg.Logger.Warn("vconn: malformed cert_status_response ignored", "error", err)
+					break
+				}
+				if c.cfg.OnCertStatusResponse != nil {
+					c.cfg.OnCertStatusResponse(payload.CertToken)
+				}
+			case MsgWAGIssued, MsgAccessTokenIssued, MsgTokenFailed:
+				c.deliverTokenAnswer(env)
 			case MsgCertFailed:
 				var payload CertFailedPayload
 				_ = env.Decode(&payload)
@@ -449,6 +507,7 @@ func (c *ClientConn) sendLoop(ctx context.Context, conn *websocket.Conn) error {
 
 	ticker := time.NewTicker(c.cfg.BatchInterval)
 	defer ticker.Stop()
+	configAskedAt := time.Now() // the control plane pushes one on connect
 
 	for {
 		select {
@@ -459,6 +518,19 @@ func (c *ClientConn) sendLoop(ctx context.Context, conn *websocket.Conn) error {
 		case <-ticker.C:
 			if err := c.flushOnce(conn); err != nil {
 				return err
+			}
+			if err := c.flushOutbox(conn); err != nil {
+				return err
+			}
+			if c.cfg.ConfigRefresh != nil && time.Since(configAskedAt) >= c.cfg.ConfigRefresh() {
+				configAskedAt = time.Now()
+				env, err := NewEnvelope(MsgActorConfigRequest, struct{}{})
+				if err != nil {
+					return err
+				}
+				if err := c.writeJSON(conn, env); err != nil {
+					return fmt.Errorf("asking for a fresh configuration: %w", err)
+				}
 			}
 		}
 	}
@@ -519,6 +591,26 @@ func (c *ClientConn) flushOnce(conn *websocket.Conn) error {
 			return nil
 		}
 	}
+}
+
+// flushOutbox sends whatever the role's Outbox offers, acking only after every
+// envelope was written.
+func (c *ClientConn) flushOutbox(conn *websocket.Conn) error {
+	if c.cfg.Outbox == nil {
+		return nil
+	}
+	msgs, ack := c.cfg.Outbox()
+	did := c.cfg.Identity.VaultysID().DID()
+	for _, env := range msgs {
+		env.AgentID = did
+		if err := c.writeJSON(conn, env); err != nil {
+			return fmt.Errorf("sending %s: %w", env.Type, err)
+		}
+	}
+	if ack != nil {
+		ack()
+	}
+	return nil
 }
 
 // toWebSocketURL derives a ws(s):// URL (at path /ws) from an http(s)://

@@ -39,9 +39,15 @@ interface ProtocolMessage {
 | `cert_failed` | CP → Actor | Certificate exchange failed |
 | `cert_status_request` | Any → CP | Ask whether a certificate is still good |
 | `cert_status_response` | CP → Any | Signed status answer |
+| `wag_request` / `wag_issued` | Actor → CP → Actor | A Workload Authorization Grant naming this Actor. See [Service tokens](../guides/service-tokens.md) |
+| `access_token_request` / `access_token_issued` | Actor → CP → Actor | A grant and its proof, exchanged for an access token |
+| `token_failed` | CP → Actor | Why either was refused. Like the answers, it names its request in `inReplyTo` |
 | `actor_config` | CP → Actor | Kind-specific configuration push |
+| `actor_config_request` | Actor → CP | Renew the grant in `actor_config`. No payload (`proxy` and `harness` kinds only) |
 | `kill_switch` | CP → Actor | An emergency [kill switch](/docs/guides/kill-switch) covering this Actor was armed — pushed just before the socket is closed |
 | `sensor_telemetry` | Actor → CP | Sensor workload observations |
+| `hook_audit` | Actor → CP | A vaultysclaw-hooks host's tool-call decisions (`harness` kind only) |
+| `hook_coverage` | Actor → CP | A vaultysclaw-hooks host's per-harness coverage (`harness` kind only) |
 | `error` | CP → Actor | Protocol error |
 
 ## Registration
@@ -133,25 +139,50 @@ connected.
 
 ## Status checks
 
+Both messages carry a single signed token — the same signed envelope as a
+grant, `base64(len | msgpack(body) | signature)`:
+
 ```ts
-interface CertStatusRequestPayload {
+interface CertStatusRequestPayload  { certToken: string } // signed by the requester
+interface CertStatusResponsePayload { certToken: string } // signed by the control plane
+
+// The signed bodies:
+interface CertStatusRequestBody {
+  type: "cert_status_request";
   certId: string;
   requesterDid: string;
   nonce: string;
-  signature: string;
+  issuedAt: number;          // ms since epoch
 }
 
-interface CertStatusResponsePayload {
+interface CertStatusResponseBody {
+  type: "cert_status_response";
   certId: string;
   agentDid: string;
   status: "active" | "revoked" | "superseded" | "expired";
-  capabilities: string[];
+  capabilities: string[];    // what is still in force — may be narrower than the grant
   resourceLimits: ResourceLimits | null;
-  checkedAt: number;
-  expiresAt: number;
-  signature: string;  // signed by the control plane
+  scope: CertScope | null;
+  checkedAt: number;         // ms since epoch, the control plane's clock
+  expiresAt: number | null;
 }
 ```
+
+The request is verified against the key the connection authenticated with. The
+response carries no nonce, so a client with one request in flight matches it to
+that request — and should apply an unmatched but verified response anyway: it is
+a signed statement about its own certificate, and ignoring it would mean
+ignoring a revocation.
+
+**Apply the capability list, not just the status.** Custom capabilities deleted
+from the registry, and grants suspended by a [kill switch](/docs/guides/kill-switch)
+(signed as `revoked`), reach a holder this way. A client should intersect it with
+what its grant listed, so a status check can narrow a grant but never widen it.
+
+Both SDKs speak this exchange: TypeScript (`signCertStatusRequestCert` /
+`verifyCertStatusResponseCert`) and Go (`sdk-go/grant`'s `SignStatusRequest` /
+`VerifyStatusResponse`), held to each other by conformance
+fixtures in both directions.
 
 The requester must be an authenticated Actor — never anonymous. Every request is
 recorded as a status-check row and surfaces on the certificate's detail page.
@@ -166,13 +197,20 @@ See [Trust verification](/docs/concepts/trust-verification).
 ```ts
 interface ActorConfigPayload {
   kindConfig: unknown;    // kind-specific
-  grantToken: string;     // the Actor's certificate
-  ruleSetToken: string;   // signed rule set, for proxy kinds
+  grantToken: string | null;    // host grant, for enforcing kinds
+  ruleSetToken: string | null;  // signed rule set, for enforcing kinds
   trust: { failClosed: boolean; maxStatusAgeSeconds: number };
 }
 ```
 
-One kind-agnostic message. The signature that makes a rule set enforceable is
+One kind-agnostic message.
+
+`grantToken` tells a host that enforces for itself (`proxy`, `harness`) what it may do now: an access token,
+then `~`, then a seal by the control plane's VaultysID. Verify it offline with Go's `wag.VerifyHostGrant` or
+TypeScript's `verifyHostGrant`. A grant without any right is a real answer: it is how a revocation arrives.
+`null` says nothing, so erase nothing.
+
+The signature that makes a rule set enforceable is
 produced **at push time** — the stored copy is left unsigned on purpose, because a
 stored signature would need regenerating on every edit and a stale one is
 indistinguishable from a tampered one.
@@ -216,6 +254,36 @@ the envelope.
 Observations upsert by device and workload fingerprint — current state, not an
 append-only log. Host metadata from the batch merges into the Actor's
 `kindConfig`; kind-specific fields do not get their own columns.
+
+## Hook audit and coverage
+
+Two messages a [vaultysclaw-hooks](/docs/guides/harness-hooks) agent sends. Both
+are accepted only from an authenticated Actor of kind `harness`, attributed to
+the connection's own DID, and **displayed, never decided on**: they are the
+host's account of itself.
+
+```ts
+interface HookAuditPayload { events: unknown[] }   // ≤ 500 per message
+type HookCoveragePayload = {
+  mode: "enforce" | "observe";
+  scope: "machine" | "user";
+  tamperResistant: boolean;
+  vendors: { vendor: string; level: "enforcing" | "partial" | "observe" | "ungoverned";
+             found: boolean; reasons?: string[] }[];
+};
+```
+
+`hook_audit` events are the host's spool lines, each with a client-generated `id`.
+Delivery is at least once; the control plane stores `(actorDid, id)` uniquely, so
+a re-sent batch is absorbed. Each event is validated on arrival — unknown fields
+dropped, strings clipped, future timestamps clamped — and never carries tool
+arguments, prompts or file contents.
+
+`hook_coverage` replaces the previous report. An unrecognised level is stored as
+`ungoverned`, and tamper resistance is only recorded at machine scope. A report
+worse than the previous one raises
+[`harness.coverage_degraded`](/docs/reference/webhook-events#proxy--harness);
+a newly stored enforce-mode refusal raises `harness.tool_denied`.
 
 ## Integration traps
 

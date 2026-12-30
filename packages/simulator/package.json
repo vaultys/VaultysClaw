@@ -11,14 +11,18 @@
     "type-check": "tsc --noEmit",
     "test": "vitest run",
     "guided": "node --conditions=tsx --import tsx src/guided/main.ts",
-    "ecw": "node --conditions=tsx --import tsx src/ecw/main.ts"
+    "ecw": "node --conditions=tsx --import tsx src/ecw/main.ts",
+    "bank": "node --conditions=tsx --import tsx src/bank/main.ts"
   },
   "dependencies": {
     "@prisma/adapter-pg": "^7.8.0",
     "@prisma/client": "^7.8.0",
-    "@vaultys/id": "3.0.0-beta6",
+    "@vaultys/channel-browser": "2.4.2",
+    "@vaultys/id": "3.0.0-beta9.3",
     "@vaultysclaw/policy": "workspace:*",
     "@vaultysclaw/sdk": "workspace:*",
+    "@vaultysclaw/trust": "workspace:*",
+    "@vaultysclaw/wag": "workspace:*",
     "pg": "^8.21.0",
     "three": "^0.186.0",
     "@vaultysclaw/controlplane": "workspace:*"

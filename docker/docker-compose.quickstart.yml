@@ -16,3 +16,4 @@ services:
     environment:
       NEXTAUTH_URL: http://localhost:3010
       APP_URL: http://localhost:3010
+      WAG_ALLOW_LOOPBACK_HTTP: "1"

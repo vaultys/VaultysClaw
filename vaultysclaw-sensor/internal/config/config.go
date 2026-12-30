@@ -146,7 +146,7 @@ type Sensor struct {
 // coding harness (docs/HARNESS_SUPERVISOR.md §4).
 //
 // It shares Intercept's provisioning shape deliberately: the same pinned anchor,
-// the same packcert grant, the same durable spool. A deployment running both
+// the same host grant, the same durable spool. A deployment running both
 // roles points them at the same files and gets one policy and one audit trail,
 // not two that can disagree.
 type Supervise struct {
@@ -255,7 +255,7 @@ type Intercept struct {
 	// base64 of the control plane's VaultysId. Setting it removes the
 	// trust-on-first-use window entirely.
 	ControlPlaneID string `yaml:"controlPlaneId"`
-	// GrantPath is the packcert capability-grant token authorizing this point.
+	// GrantPath is the host grant authorizing this point (docs/WAG_TOKENS.md §6.4).
 	GrantPath string `yaml:"grantPath"`
 	// RuleSetPath is the signed rule set (§5.2.0). Optional: with no rule set,
 	// every request is decided by the certificate alone.

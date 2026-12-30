@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/vaultys/VaultysClaw/sdk-go/grant"
 	"github.com/vaultys/VaultysClaw/sdk-go/identity"
 	"github.com/vaultys/VaultysClaw/sdk-go/vconn"
+	"github.com/vaultys/VaultysClaw/sdk-go/wag"
 
 	"github.com/vaultys/vaultysclaw-sensor/internal/config"
 	"github.com/vaultys/vaultysclaw-sensor/internal/intercept"
@@ -77,8 +79,8 @@ func runSupervise(ctx context.Context, cfg *config.Sensor, logger *slog.Logger, 
 		// Loud, and phrased as what it means rather than what is missing: an
 		// operator watching a harness that refuses everything must not have to
 		// infer why.
-		logger.Warn("supervise: no capability grant yet — this host authorizes nothing until the control plane issues one. " +
-			"Approve its registration and issue it a packcert certificate (Certificates → Issue), not only a registration approval.")
+		logger.Warn("supervise: this host holds no right yet — it authorizes nothing until the control plane grants some. " +
+			"Approve its registration with the capabilities it needs, or issue it a certificate.")
 	}
 
 	spool, err := intercept.NewFileSpool(sv.SpoolPath, intercept.SpoolOptions{})
@@ -422,6 +424,7 @@ func startSuperviseConnection(
 		MaxStatusAgeSeconds: sv.MaxStatusAgeSeconds,
 	}
 
+	received := "" // the last policy logged; only the connection's read goroutine uses it
 	client := vconn.NewClientConn(vconn.ClientConfig{
 		CollectorURL: sv.ControlPlaneURL,
 		Identity:     id,
@@ -431,7 +434,7 @@ func startSuperviseConnection(
 		// arrives with `cert_issued` — an unsigned, locally cached array the
 		// sensor role uses to gate its own polling. For this role it is a second
 		// answer to "what may this host do", and it disagrees with the first: it
-		// showed seven capabilities on a host whose packcert granted none, which
+		// showed seven capabilities on a host whose certificate granted none, which
 		// is exactly the kind of contradiction that makes an operator trust the
 		// wrong number.
 		//
@@ -443,6 +446,12 @@ func startSuperviseConnection(
 		// approving the registration sees exactly what it intends to gate.
 		RequestedCapabilities: supervise.EnforcedCapabilities(),
 		Logger:                logger,
+		// Renewing the grant is what keeps it fresh, and catches a push this host
+		// missed.
+		ConfigRefresh: func() time.Duration {
+			_, maxAge, _ := settings.Snapshot()
+			return vconn.ConfigRefreshInterval(int(maxAge / time.Second))
+		},
 		OnActorConfig: func(payload vconn.ActorConfigPayload) {
 			// Signalled on every path out of this handler, including the ones
 			// that refuse the push: what a launch is waiting for is the control
@@ -453,8 +462,13 @@ func startSuperviseConnection(
 
 			// The signed half first: written to the same paths a hand-provisioned
 			// deployment uses, so one verification path serves both.
-			if err := supervise.WriteArtefacts(payload, sv.GrantPath, sv.RuleSetPath); err != nil {
-				logger.Warn("supervise: could not persist pushed artefacts; keeping the current policy", "err", err)
+			err := supervise.WriteArtefacts(anchor, id.DID(), payload, sv.GrantPath, sv.RuleSetPath)
+			if errors.Is(err, wag.ErrOlderGrant) {
+				logger.Debug("supervise: push ignored, a newer one arrived first")
+				return
+			}
+			if err != nil {
+				logger.Warn("supervise: push refused; keeping the current policy", "err", err)
 				return
 			}
 			if err := store.Reload(); err != nil {
@@ -462,21 +476,17 @@ func startSuperviseConnection(
 				// which is the safe direction — a corrupt or forged push must not
 				// widen access by dropping the rules half.
 				logger.Warn("supervise: pushed artefacts failed verification; continuing on the last verified state", "err", err)
-			} else {
-				// Say what arrived, not merely that something did. A push
-				// carrying no grant is the common case while an Actor is approved
-				// but has no packcert yet, and logging "policy updated" for it
-				// tells an operator they are provisioned when they authorize
-				// nothing at all.
+			} else if summary, _, _ := strings.Cut(store.Summary(), " grantIssuedAt="); summary != received {
+				// Said once and then only on change: the grant is renewed every
+				// few minutes, mostly to say the same thing.
+				received = summary
 				logger.Info("supervise: configuration received from the control plane",
 					"grant", present(payload.GrantToken),
 					"ruleSet", present(payload.RuleSetToken),
-					"summary", store.Summary())
+					"summary", summary)
 				if !store.Provisioned() {
-					logger.Warn("supervise: the control plane sent no capability grant — this host still authorizes nothing. " +
-						"Its certificate must be packcert-format: issue one from Certificates → Issue. " +
-						"Approving a registration produces a challenger-format certificate, which carries no signed " +
-						"capability metadata and so cannot back an offline decision.")
+					logger.Warn("supervise: the control plane grants this host nothing — every governed call is refused in explicit mode. " +
+						"Either its certificate was revoked, expired or suspended, or it was approved without any capability.")
 				}
 			}
 
@@ -505,6 +515,10 @@ func startSuperviseConnection(
 					logger.Warn("supervise: this control plane sends no signed kindConfig, so settings can only be tightened — upgrade it to relax a host from the console")
 				}
 			}
+			// The next push is compared with what this one asked for, not with what
+			// the host started with: otherwise going back to the starting value
+			// would look like no change and never be applied.
+			localCfg = applied.Local
 			// Applied now, then reported — split by what actually takes effect,
 			// because telling an operator to restart for a change that already
 			// applied trains them to ignore the line that matters.

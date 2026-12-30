@@ -307,6 +307,25 @@ export const WEBHOOK_EVENTS: WebhookEventDef[] = [
     group: "Actors",
   },
   {
+    // Raised by the host, not by an admin: a vaultysclaw-hooks agent reporting
+    // that its hook refused a tool call in enforce mode (docs/HARNESS_HOOKS.md).
+    // Observe-mode "would refuse" records never raise it — they refused nothing.
+    type: "harness.tool_denied",
+    label: "Harness tool call refused",
+    description:
+      "A coding harness governed by vaultysclaw-hooks refused a tool call in enforce mode — by the safety floor, a signed rule, or because no certificate granted it.",
+    group: "Actors",
+  },
+  {
+    // The console must never say "enforcing" for a harness that is not; this is
+    // the push version of that rule, for whoever is not looking at the console.
+    type: "harness.coverage_degraded",
+    label: "Harness coverage degraded",
+    description:
+      "A vaultysclaw-hooks host reported that a coding harness became less governed: a lower coverage level, enforce mode switched to observe, or hooks no longer installed at machine scope.",
+    group: "Actors",
+  },
+  {
     type: "human.invited",
     label: "Human invited",
     description: "An admin created a single-use invite link for a human to onboard directly.",
@@ -347,6 +366,41 @@ export const WEBHOOK_EVENTS: WebhookEventDef[] = [
     description:
       "An emergency kill switch was disarmed; the certificates it covered authorize again, with no re-issuance.",
     group: "Kill Switch",
+  },
+  // ── Tokens (docs/WAG_TOKENS.md). A token that is issued raises no event: at a
+  // lifetime of seconds that would be one per agent every few seconds ─────────
+  {
+    type: "issuer.trusted",
+    label: "Agent platform trusted",
+    description: "An admin allowed an external agent platform to introduce its agents.",
+    group: "Tokens",
+  },
+  {
+    type: "issuer.removed",
+    label: "Agent platform removed",
+    description: "An admin removed a trusted agent platform. Its agents can obtain no new token.",
+    group: "Tokens",
+  },
+  {
+    type: "external_agent.admitted",
+    label: "External agent admitted",
+    description:
+      "An agent of a trusted platform was seen for the first time and received that platform's default capabilities.",
+    group: "Tokens",
+  },
+  {
+    type: "external_agent.cap_reached",
+    label: "External agent limit reached",
+    description:
+      "A trusted platform introduced more agents than allowed; new ones are refused. Raised at most once an hour per platform.",
+    group: "Tokens",
+  },
+  {
+    type: "token.refused",
+    label: "Token refused",
+    description:
+      "An agent presented an authentic grant but was refused a token, for example without a valid VaultysID proof. Repeats are grouped.",
+    group: "Tokens",
   },
 ];
 

@@ -37,6 +37,11 @@ count, purpose. What makes a capability attribute-scoped rather than blanket.
 "is this certificate still good", cacheable and forwardable. →
 [Trust verification](/docs/concepts/trust-verification)
 
+**Coverage** — How far a coding harness on a vaultysclaw-hooks host is governed:
+*enforcing*, *partial*, *observe only* or *ungoverned*, each below enforcing with
+its reasons. Computed on the host, shown on the Actor page. →
+[Governing coding harnesses](/docs/guides/harness-hooks#coverage)
+
 **`challenger` format** — A certificate produced by a live exchange with an online
 Actor. Natively dual-signed; proves both parties were present at issuance.
 
@@ -100,6 +105,11 @@ strictest value**, not the loosest. → [Trust verification](/docs/concepts/trus
 to workspaces. It pre-fills the issuance form and nothing more; the signed
 certificate records what the admin actually submitted. →
 [Workspaces](/docs/guides/workspaces#confinement-templates)
+
+**vaultysclaw-hooks** — The OS-agnostic tool-call gate for coding harnesses:
+installs into each harness's own hook system and refuses tool calls the
+certificates do not cover. Registers as kind `harness`. →
+[Governing coding harnesses](/docs/guides/harness-hooks)
 
 **Vault** — The signcrypt-to-self primitive protecting every stored secret, keyed
 by the control plane's own VaultysId.

@@ -6,98 +6,49 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/vaultys/vaultysid/go/pkg/vaultysid"
 	"github.com/vmihailenco/msgpack/v5"
-
-	"github.com/vaultys/VaultysClaw/sdk-go/authz"
 )
 
-// signBody builds a packcert token the way packages/policy's signCert does:
-// base64( 4-byte-LE len | msgpack(body) | signature ). Test-only — production
-// code in this repo only ever verifies, never signs, a grant.
-func signBody(t *testing.T, vid *vaultysid.VaultysID, body any) string {
+func signed(t *testing.T, vid *vaultysid.VaultysID) string {
 	t.Helper()
-	raw, err := msgpack.Marshal(body)
+	token, err := Sign(vid, map[string]any{"type": "anything", "issuedAt": 1})
 	if err != nil {
-		t.Fatalf("marshalling body: %v", err)
+		t.Fatal(err)
 	}
-	sig, err := vid.SignChallenge(raw)
-	if err != nil {
-		t.Fatalf("signing body: %v", err)
-	}
-	lenBuf := make([]byte, 4)
-	binary.LittleEndian.PutUint32(lenBuf, uint32(len(raw)))
-	return base64.StdEncoding.EncodeToString(append(append(lenBuf, raw...), sig...))
+	return token
 }
 
-func validBody() Body {
-	expires := time.Now().Add(time.Hour).UnixMilli()
-	maxUses := 3
-	return Body{
-		Type:                certType,
-		CertID:              "cert-abc",
-		AgentDID:            "did:vaultys:proxy",
-		GrantedCapabilities: []string{"internet_access", "api_call"},
-		ResourceLimits: &WireLimits{
-			AllowedDomains: []string{"api.openai.com", "api.anthropic.com"},
-		},
-		Scope:       &WireScope{ResourcePattern: "mcp://github/*", MaxUses: &maxUses},
-		RequestCert: "embedded-request-token",
-		IssuedAt:    time.Now().UnixMilli(),
-		ExpiresAt:   &expires,
+func TestOpenReturnsTheSignedBody(t *testing.T) {
+	vid, _ := vaultysid.GenerateMachine()
+	raw, err := Open(vid, signed(t, vid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := msgpack.Unmarshal(raw, &body); err != nil || body["type"] != "anything" {
+		t.Fatalf("body = %v, err = %v", body, err)
 	}
 }
 
-func TestVerifyAcceptsAGenuineGrant(t *testing.T) {
-	vid, err := vaultysid.GenerateMachine()
-	if err != nil {
-		t.Fatalf("generating identity: %v", err)
-	}
-
-	want := validBody()
-	got, err := Verify(vid, signBody(t, vid, want), time.Now())
-	if err != nil {
-		t.Fatalf("Verify: %v", err)
-	}
-
-	if got.CertID != want.CertID || got.AgentDID != want.AgentDID {
-		t.Errorf("identity fields round-tripped wrong: %+v", got)
-	}
-	if len(got.GrantedCapabilities) != 2 || got.GrantedCapabilities[0] != "internet_access" {
-		t.Errorf("capabilities = %v", got.GrantedCapabilities)
-	}
-	if got.ResourceLimits == nil || len(got.ResourceLimits.AllowedDomains) != 2 {
-		t.Errorf("resourceLimits = %+v", got.ResourceLimits)
-	}
-	if got.Scope == nil || got.Scope.ResourcePattern != "mcp://github/*" {
-		t.Errorf("scope = %+v", got.Scope)
-	}
-	if got.Scope.MaxUses == nil || *got.Scope.MaxUses != 3 {
-		t.Errorf("scope.maxUses = %v", got.Scope.MaxUses)
-	}
-}
-
-func TestVerifyRejectsAnotherIdentitysSignature(t *testing.T) {
+func TestOpenRejectsAnotherIdentitysSignature(t *testing.T) {
 	signer, _ := vaultysid.GenerateMachine()
 	other, _ := vaultysid.GenerateMachine()
 
-	_, err := Verify(other, signBody(t, signer, validBody()), time.Now())
+	_, err := Open(other, signed(t, signer))
 	if !errors.Is(err, ErrBadSignature) {
 		t.Fatalf("err = %v, want ErrBadSignature", err)
 	}
 }
 
-func TestVerifyRejectsATamperedBody(t *testing.T) {
+func TestOpenRejectsATamperedBody(t *testing.T) {
 	vid, _ := vaultysid.GenerateMachine()
-	token := signBody(t, vid, validBody())
+	token := signed(t, vid)
 
 	// Flip a byte inside the signed body region and confirm the signature no
-	// longer checks out. This is the property the whole enforcement path rests
-	// on: an attacker who can rewrite local state cannot grant themselves a
-	// capability, which is precisely what internal/vconn's plaintext
-	// CapabilityState could not promise (§9.2).
+	// longer checks out: an attacker who can rewrite local state cannot change
+	// what the control plane said.
 	raw, err := base64.StdEncoding.DecodeString(token)
 	if err != nil {
 		t.Fatalf("decoding token: %v", err)
@@ -105,60 +56,12 @@ func TestVerifyRejectsATamperedBody(t *testing.T) {
 	raw[10] ^= 0xff
 	tampered := base64.StdEncoding.EncodeToString(raw)
 
-	if _, err := Verify(vid, tampered, time.Now()); err == nil {
-		t.Fatal("Verify accepted a tampered body")
+	if _, err := Open(vid, tampered); err == nil {
+		t.Fatal("Open accepted a tampered body")
 	}
 }
 
-func TestVerifyRejectsCapabilityEscalationByRewriting(t *testing.T) {
-	vid, _ := vaultysid.GenerateMachine()
-	attacker, _ := vaultysid.GenerateMachine()
-
-	// The concrete attack §9.2 describes: take a real grant, add
-	// system_command, re-sign with a key you control. It must fail against the
-	// pinned anchor, not merely look different.
-	escalated := validBody()
-	escalated.GrantedCapabilities = append(escalated.GrantedCapabilities, "system_command")
-
-	if _, err := Verify(vid, signBody(t, attacker, escalated), time.Now()); !errors.Is(err, ErrBadSignature) {
-		t.Fatalf("err = %v, want ErrBadSignature", err)
-	}
-}
-
-func TestVerifyRejectsAnExpiredGrant(t *testing.T) {
-	vid, _ := vaultysid.GenerateMachine()
-	body := validBody()
-	past := time.Now().Add(-time.Minute).UnixMilli()
-	body.ExpiresAt = &past
-
-	_, err := Verify(vid, signBody(t, vid, body), time.Now())
-	if !errors.Is(err, ErrExpired) {
-		t.Fatalf("err = %v, want ErrExpired", err)
-	}
-}
-
-func TestVerifyAcceptsANonExpiringGrant(t *testing.T) {
-	vid, _ := vaultysid.GenerateMachine()
-	body := validBody()
-	body.ExpiresAt = nil
-
-	if _, err := Verify(vid, signBody(t, vid, body), time.Now()); err != nil {
-		t.Fatalf("Verify: %v", err)
-	}
-}
-
-func TestVerifyRejectsTheWrongCertType(t *testing.T) {
-	vid, _ := vaultysid.GenerateMachine()
-	body := validBody()
-	body.Type = "intent"
-
-	_, err := Verify(vid, signBody(t, vid, body), time.Now())
-	if !errors.Is(err, ErrWrongType) {
-		t.Fatalf("err = %v, want ErrWrongType", err)
-	}
-}
-
-func TestVerifyRejectsMalformedEnvelopes(t *testing.T) {
+func TestOpenRejectsMalformedEnvelopes(t *testing.T) {
 	vid, _ := vaultysid.GenerateMachine()
 
 	// A body length that consumes the entire token leaves no signature. A
@@ -174,37 +77,10 @@ func TestVerifyRejectsMalformedEnvelopes(t *testing.T) {
 		"empty":                 "",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := Verify(vid, token, time.Now()); !errors.Is(err, ErrMalformed) {
+			if _, err := Open(vid, token); !errors.Is(err, ErrMalformed) {
 				t.Fatalf("err = %v, want ErrMalformed", err)
 			}
 		})
-	}
-}
-
-func TestToCertificateBridgesToAuthz(t *testing.T) {
-	body := validBody()
-	cert := body.ToCertificate(authz.StatusActive)
-
-	if cert.ID != body.CertID || cert.Status != authz.StatusActive {
-		t.Errorf("cert = %+v", cert)
-	}
-	if len(cert.Capabilities) != 2 || cert.Capabilities[0] != authz.CapInternetAccess {
-		t.Errorf("capabilities = %v", cert.Capabilities)
-	}
-	if cert.Scope == nil || cert.Scope.ResourcePattern != "mcp://github/*" {
-		t.Errorf("scope = %+v", cert.Scope)
-	}
-	if cert.ResourceLimits == nil || len(cert.ResourceLimits.AllowedDomains) != 2 {
-		t.Errorf("resourceLimits = %+v", cert.ResourceLimits)
-	}
-
-	// The status is the caller's assertion, never the body's — a revoked
-	// certificate must produce a certificate authz refuses, even though its
-	// signature is still perfectly valid.
-	revoked := body.ToCertificate(authz.StatusRevoked)
-	d := authz.Resolve(authz.RequestedAction{Capability: authz.CapInternetAccess}, []authz.Certificate{revoked}, time.Now().UnixMilli())
-	if d.Allowed {
-		t.Error("a revoked certificate authorized an action")
 	}
 }
 
@@ -248,7 +124,7 @@ func TestAnchorPinsOnFirstUseAndRefusesToChange(t *testing.T) {
 func TestAnchorSurvivesRestartAndStillVerifies(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "anchor.json")
 	server, _ := vaultysid.GenerateMachine()
-	token := signBody(t, server, validBody())
+	token := signed(t, server)
 
 	if _, err := Pin(path, server); err != nil {
 		t.Fatalf("Pin: %v", err)
@@ -261,7 +137,7 @@ func TestAnchorSurvivesRestartAndStillVerifies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadAnchor: %v", err)
 	}
-	if _, err := Verify(reloaded.VaultysID(), token, time.Now()); err != nil {
+	if _, err := Open(reloaded.VaultysID(), token); err != nil {
 		t.Fatalf("Verify with a reloaded anchor: %v", err)
 	}
 }

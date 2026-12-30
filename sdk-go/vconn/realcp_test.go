@@ -27,6 +27,7 @@ func TestClient_RealControlPlaneProtocol(t *testing.T) {
 
 	upgrader := websocket.Upgrader{}
 	registeredKind := make(chan string, 1)
+	completed := make(chan struct{})
 
 	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := upgrader.Upgrade(w, r, nil)
@@ -101,6 +102,7 @@ func TestClient_RealControlPlaneProtocol(t *testing.T) {
 			t.Errorf("write auth_complete: %v", err)
 			return
 		}
+		close(completed)
 
 		// Keep the connection open briefly so the client's background
 		// reader doesn't see a close and reconnect mid-assertion.
@@ -131,5 +133,11 @@ func TestClient_RealControlPlaneProtocol(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("mock server never received a register message")
+	}
+	// Returning cancels the client, which cuts the connection.
+	select {
+	case <-completed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the handshake never completed")
 	}
 }

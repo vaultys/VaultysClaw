@@ -607,7 +607,7 @@ export async function deleteHarnessResourceRuleAction(formData: FormData): Promi
  *
  * The `CapabilityCertificate` relation cascades, so deleting the Actor deletes
  * its certificates — and **a deleted certificate is not a revoked one.** A
- * packcert verifies offline against a pinned anchor with no reference to any
+ * host grant verifies offline against a pinned anchor with no reference to any
  * row, and `handleCertStatusRequest` answers a query for a certificate it cannot
  * find with an *error* rather than a signed "revoked", so a holder learns
  * nothing and keeps deciding on its last cached status. Delete-then-forget would
@@ -673,6 +673,8 @@ export async function deleteActorAction(formData: FormData): Promise<ProxyAction
       targetId: did,
     });
 
+    // An enforcing host keeps its last grant once cut off: replace it with an empty one first.
+    await getWSServerInstance()?.pushActorConfig(did);
     // Drop the live connection, if any. Without this the Actor keeps a socket
     // the control plane no longer has a row for, and its next message is handled
     // against a DID that resolves to nothing.

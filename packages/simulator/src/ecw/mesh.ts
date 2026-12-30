@@ -2,21 +2,26 @@
  * The fleet mesh: how one member proves to another that a message is from it *and* that it is
  * still allowed to send it. Pure — the transport is `main.ts`'s in-memory radio.
  *
- * A message is signed with the sender's own VaultysId and carries the sender's latest
- * control-plane-signed `cert_status_response` (the staple). A recipient accepts it only if every
- * check below passes, using nothing but the control plane's public key from its *own* handshake:
- * no shared fleet secret, and no call home on the hot path. That is what makes revocation reach a
- * peer that never talks to the control plane about the sender — and what bounds it: a sender
- * cut off by revocation is believed until its last active staple is older than the TTL.
+ * A message is signed with the sender's own VaultysId and carries the sender's current access token
+ * (docs/WAG_TOKENS.md §6), bound to that same VaultysId by `cnf.vid`. A recipient accepts it only if
+ * every check below passes, using nothing but the control plane's published token keys: no shared
+ * fleet secret, and no call home on the hot path. That is what makes revocation reach a peer that
+ * never talks to the control plane about the sender — and what bounds it: a revoked sender gets no
+ * new token, and is believed until its last one expires.
  */
 import { VaultysId } from "@vaultys/id";
+import { decodeCertUnsafe, openCert, signCert, type AgentCapability } from "@vaultysclaw/policy";
+import { resolvePermission } from "@vaultysclaw/trust";
 import {
-  decodeCertUnsafe,
-  openCert,
-  signCert,
-  verifyCertStatusResponseCert,
-  type CertStatusResponseBody,
-} from "@vaultysclaw/policy";
+  assertVidHolder,
+  generateSigningKey,
+  issueAccessToken,
+  verifyAccessToken,
+  vidThumbprint,
+  WagError,
+  type AccessToken,
+  type KeySet,
+} from "@vaultysclaw/wag";
 
 export interface FleetMessageBody {
   type: "fleet_msg";
@@ -28,7 +33,8 @@ export interface FleetMessageBody {
   messageType: string;
   payload: Record<string, unknown>;
   sentAt: number;
-  staple: string | null;
+  /** The sender's access token. Useless to anyone who cannot also sign as this sender. */
+  token: string | null;
 }
 
 export type CheckName =
@@ -37,11 +43,10 @@ export type CheckName =
   | "freshness"
   | "replay"
   | "audience"
-  | "proof"
-  | "proof-signature"
-  | "proof-subject"
-  | "proof-age"
-  | "status"
+  | "token"
+  | "token-signature"
+  | "token-holder"
+  | "token-age"
   | "capability";
 
 export interface Verdict {
@@ -51,8 +56,6 @@ export interface Verdict {
   reason: string;
   from?: string;
   messageType?: string;
-  /** Age of the sender's staple at verification time, when there was a readable one. */
-  stapleAgeMs?: number;
 }
 
 export async function signFleetMessage(
@@ -67,16 +70,22 @@ export async function signFleetMessage(
     messageType: input.messageType,
     payload: input.payload,
     sentAt: input.sentAt,
-    staple: input.staple,
+    token: input.token,
   };
   return signCert(vid, body);
+}
+
+/** What a recipient trusts: whose tokens, signed with which keys, and for which service. */
+export interface TokenAnchor {
+  issuer: string;
+  keys: KeySet;
+  /** The mesh's own resource URL: a token issued for another service is refused here. */
+  resource: string;
 }
 
 export interface VerifyOptions {
   /** The capability the sender must hold for this message — or a list, any one of which will do. */
   requirement: string | readonly string[];
-  /** Staple TTL: a proof older than this says nothing about now, so it is refused. */
-  stapleTtlMs: number;
   /** How old a message may be before it counts as a replay. */
   maxMessageAgeMs: number;
   now?: number;
@@ -95,13 +104,28 @@ const deny = (check: CheckName, reason: string, extra: Partial<Verdict> = {}): V
   ...extra,
 });
 
-export function verifyFleetMessage(
-  controlPlane: VaultysId,
-  token: string,
+function denyToken(err: WagError, extra: Partial<Verdict>): Verdict {
+  switch (err.code) {
+    case "expired":
+      return deny("token-age", "Jeton expiré — refus par défaut", extra);
+    case "wrong_holder":
+      return deny("token-holder", "Jeton appartenant à un autre acteur", extra);
+    case "bad_signature":
+    case "unknown_key":
+    case "untrusted_issuer":
+      return deny("token-signature", "Jeton falsifié : non signé par le plan de contrôle", extra);
+    default:
+      return deny("token", `Jeton refusé (${err.code})`, extra);
+  }
+}
+
+export async function verifyFleetMessage(
+  anchor: TokenAnchor,
+  message: string,
   opts: VerifyOptions
-): Verdict {
+): Promise<Verdict> {
   const now = opts.now ?? Date.now();
-  const claimed = decodeCertUnsafe(token) as Partial<FleetMessageBody> | null;
+  const claimed = decodeCertUnsafe(message) as Partial<FleetMessageBody> | null;
   if (!claimed || claimed.type !== "fleet_msg" || typeof claimed.publicId !== "string") {
     return deny("signature", "Message illisible");
   }
@@ -111,7 +135,7 @@ export function verifyFleetMessage(
   } catch {
     return deny("signature", "Clé publique de l'émetteur invalide");
   }
-  const body = openCert(sender, token) as FleetMessageBody | null;
+  const body = openCert(sender, message) as FleetMessageBody | null;
   if (!body) return deny("signature", "Signature invalide");
   const extra = { from: body.from, messageType: body.messageType };
 
@@ -121,67 +145,95 @@ export function verifyFleetMessage(
   if (now - body.sentAt > opts.maxMessageAgeMs || body.sentAt - now > opts.maxMessageAgeMs) {
     return deny("freshness", "Message rejoué ou hors délai", extra);
   }
-  if (opts.seen?.has(body.id)) return deny("replay", "Message déjà reçu (rejeu)", extra);
+  const replayed = () => deny("replay", "Message déjà reçu (rejeu)", extra);
+  if (opts.seen?.has(body.id)) return replayed();
   if (opts.audience && body.payload?.target !== opts.audience) {
     return deny("audience", "Ordre destiné à un autre acteur (rejeu détourné)", extra);
   }
-  if (!body.staple) return deny("proof", "Aucune preuve d'autorisation jointe", extra);
+  if (!body.token) return deny("token", "Aucun jeton d'accès joint", extra);
 
-  const proof: CertStatusResponseBody | null = verifyCertStatusResponseCert(controlPlane, body.staple);
-  if (!proof) {
-    return deny("proof-signature", "Preuve falsifiée : non signée par le plan de contrôle", extra);
-  }
-  if (proof.agentDid !== body.from) {
-    return deny("proof-subject", "Preuve appartenant à un autre acteur", extra);
-  }
-  const stapleAgeMs = now - proof.checkedAt;
-  if (stapleAgeMs > opts.stapleTtlMs) {
-    return deny(
-      "proof-age",
-      `Preuve expirée (${Math.round(stapleAgeMs / 1000)} s > TTL ${Math.round(opts.stapleTtlMs / 1000)} s) — refus par défaut`,
-      { ...extra, stapleAgeMs }
-    );
-  }
-  if (proof.status !== "active") {
-    return deny("status", `Certificat ${proof.status === "revoked" ? "révoqué" : proof.status}`, { ...extra, stapleAgeMs });
+  let token: AccessToken;
+  try {
+    token = await verifyAccessToken(body.token, {
+      keys: anchor.keys,
+      issuer: anchor.issuer,
+      audience: anchor.resource,
+      now,
+    });
+    assertVidHolder(token, sender);
+  } catch (err) {
+    if (err instanceof WagError) return denyToken(err, extra);
+    throw err;
   }
   const accepted = typeof opts.requirement === "string" ? [opts.requirement] : opts.requirement;
-  if (!accepted.some((r) => (proof.capabilities as string[]).includes(r))) {
+  const allowed = accepted.some(
+    (capability) => resolvePermission({ capability: capability as AgentCapability }, token.certificates, now).allowed
+  );
+  if (!allowed) {
     const names = accepted.map((r) => `« ${r} »`).join(" ou ");
-    return deny("capability", `Non autorisé : ${names} absent du certificat`, { ...extra, stapleAgeMs });
+    return deny("capability", `Non autorisé : ${names} absent du jeton`, extra);
   }
+  // Again, and with nothing awaited before `add`: two copies may have been verified side by side.
+  if (opts.seen?.has(body.id)) return replayed();
   opts.seen?.add(body.id);
-  return { accepted: true, check: "capability", reason: "Accepté", ...extra, stapleAgeMs };
+  return { accepted: true, check: "capability", reason: "Accepté", ...extra };
 }
 
-/** Read a staple without verifying it — display only, never a decision. */
-export function peekStaple(staple: string | null): CertStatusResponseBody | null {
-  if (!staple) return null;
-  const body = decodeCertUnsafe(staple) as CertStatusResponseBody | null;
-  return body?.type === "cert_status_response" ? body : null;
+export interface TokenView {
+  subject: string;
+  assurance: string;
+  /** Milliseconds since the epoch. */
+  issuedAt: number;
+  expiresAt: number;
+  capabilities: string[];
+}
+
+/** Read a token without verifying it — display only, never a decision. */
+export function peekToken(token: string | null): TokenView | null {
+  if (!token) return null;
+  try {
+    const claims = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
+    return {
+      subject: claims.sub,
+      assurance: claims.vaultys.assurance,
+      issuedAt: claims.iat * 1000,
+      expiresAt: claims.exp * 1000,
+      capabilities: claims.authorization_details.flatMap((g: { capabilities: string[] }) => g.capabilities),
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**
- * What an attacker holding the drone's key — but not the control plane's — can produce: a
- * well-formed status response granting itself whatever it likes, signed with a key that is not
- * the control plane's. Exists to be refused.
+ * What an attacker holding the drone's key — but not the control plane's — can produce: a well-formed
+ * token granting itself whatever it likes, bound to the key it does hold and naming the control plane's
+ * own signing key, but signed with another. Exists to be refused.
  */
-export function forgeStaple(
-  attacker: VaultysId,
-  agentDid: string,
-  certId: string,
+export async function forgeToken(
+  anchor: TokenAnchor,
+  holder: VaultysId,
   capabilities: string[]
 ): Promise<string> {
-  const forged: CertStatusResponseBody = {
-    type: "cert_status_response",
-    certId,
-    agentDid,
-    status: "active",
-    capabilities: capabilities as CertStatusResponseBody["capabilities"],
-    resourceLimits: null,
-    scope: null,
-    checkedAt: Date.now(),
-    expiresAt: null,
-  };
-  return signCert(attacker, forged);
+  const { signing } = await generateSigningKey(anchor.keys.keys[0]?.kid ?? "forged");
+  const { token } = await issueAccessToken({
+    issuer: anchor.issuer,
+    subject: holder.did,
+    audience: anchor.resource,
+    key: signing,
+    assurance: "verified",
+    confirmation: { vid: vidThumbprint(holder) },
+    certificates: [
+      {
+        id: "forged",
+        agentDid: holder.did,
+        capabilities: capabilities as AgentCapability[],
+        status: "active",
+        issuedAt: Date.now() - 1000,
+        expiresAt: null,
+      },
+    ],
+    lifetimeSeconds: 300,
+  });
+  return token;
 }

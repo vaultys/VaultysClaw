@@ -16,34 +16,36 @@ export type ActorCategory = "human" | "agent";
 export interface ActorKindMeta {
   label: string;
   category: ActorCategory;
-  badgeClass: string;
+  /** True for the kinds that can refuse work rather than only report — their badge carries a
+   *  red dot. Every other kind renders as a plain neutral badge. */
+  enforces: boolean;
 }
 
 export const ACTOR_KIND_META: Record<string, ActorKindMeta> = {
   human: {
     label: "human",
     category: "human",
-    badgeClass: "bg-success-100 text-success-700 border-success-200",
+    enforces: false,
   },
   openclaw: {
     label: "openclaw",
     category: "agent",
-    badgeClass: "bg-primary-100 text-primary-700 border-primary-200",
+    enforces: false,
   },
   mcp: {
     label: "mcp",
     category: "agent",
-    badgeClass: "bg-secondary-100 text-secondary-700 border-secondary-200",
+    enforces: false,
   },
   sensor: {
     label: "sensor",
     category: "agent",
-    badgeClass: "bg-neutral-100 text-foreground-600 border-neutral-200",
+    enforces: false,
   },
   device: {
     label: "device",
     category: "agent",
-    badgeClass: "bg-warning-100 text-warning-700 border-warning-200",
+    enforces: false,
   },
   // An interception point running the intercept role — a CONNECT proxy that
   // refuses agent traffic its certificate does not authorize
@@ -52,38 +54,53 @@ export const ACTOR_KIND_META: Record<string, ActorKindMeta> = {
   // zone semantics of §4.2 explicitly: a proxy governs everything pointed at
   // it, so two agents behind one proxy are indistinguishable to the decision.
   //
-  // Danger-coloured on purpose. The same binary in observe-only mode registers
+  // Marked (a red dot on its badge) on purpose. The same binary in observe-only mode registers
   // as `sensor`; this badge means traffic is being refused somewhere.
   proxy: {
     label: "proxy",
     category: "agent",
-    badgeClass: "bg-danger-100 text-danger-700 border-danger-200",
+    enforces: true,
   },
   // The same binary running the *supervise* role: it launches a coding harness
   // (Claude Code today) and decides every tool call from a signed grant and rule
   // set (docs/HARNESS_SUPERVISOR.md).
   //
-  // Danger-coloured for the same reason `proxy` is — this kind can refuse work —
+  // Marked for the same reason `proxy` is — this kind can refuse work —
   // and note it can be refusing on a *human's* laptop, which is a different blast
   // radius from a server-side proxy and one the detail page has to state.
   harness: {
     label: "harness",
     category: "agent",
-    badgeClass: "bg-danger-100 text-danger-700 border-danger-200",
+    enforces: true,
+  },
+  // An agent of another platform, introduced by a grant that platform signed
+  // (docs/WAG_TOKENS.md §7.2). It never connects here and may have no VaultysID.
+  external: {
+    label: "external",
+    category: "agent",
+    enforces: false,
+  },
+  // Known only by the token another system gives it, such as a Kubernetes service account or a CI job
+  // (docs/WAG_TOKENS.md §7.3). An admin creates it. It never connects here and has no VaultysID.
+  workload: {
+    label: "workload",
+    category: "agent",
+    enforces: false,
   },
 };
-
-const DEFAULT_BADGE_CLASS = "bg-neutral-100 text-foreground-600 border-neutral-200";
 
 /** Falls back gracefully for a kind string not in the registry yet — open-ended by design
  *  (docs §4.3), so an unrecognized kind still renders instead of crashing. */
 export function getActorKindMeta(kind: string): ActorKindMeta {
-  return ACTOR_KIND_META[kind] ?? { label: kind, category: "agent", badgeClass: DEFAULT_BADGE_CLASS };
+  return ACTOR_KIND_META[kind] ?? { label: kind, category: "agent", enforces: false };
 }
 
 export function categoryForKind(kind: string): ActorCategory {
   return getActorKindMeta(kind).category;
 }
+
+/** Kinds the control plane creates for Actors that hold no connection. */
+const NEVER_CONNECTS = new Set(["external", "workload"]);
 
 /**
  * The longest `kind` the registration handshake will accept.
@@ -112,11 +129,13 @@ export const MAX_KIND_LENGTH = 64;
  *    `admin_console_access` — for a human-kind Actor, and `AGENT_CAPABILITIES` (which has neither
  *    console right in it) for everything else.
  *
+ * `external` and `workload` are refused as well: they state how the control plane came to know the Actor,
+ * which a client must not be able to claim for itself.
+ *
  * Unknown kinds stay allowed: `getActorKindMeta` categorises anything not in the registry as an
- * agent, so a kind added by a newer client than this control plane still registers. Only the
- * human category is refused, which is the boundary that carries the two consequences above.
+ * agent, so a kind added by a newer client than this control plane still registers.
  */
 export function isRegisterableKind(kind: string): boolean {
   if (!kind || kind.length > MAX_KIND_LENGTH) return false;
-  return categoryForKind(kind) !== "human";
+  return categoryForKind(kind) !== "human" && !NEVER_CONNECTS.has(kind);
 }

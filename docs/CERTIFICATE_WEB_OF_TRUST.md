@@ -7,6 +7,10 @@ action") with a concrete protocol. Complements
 the Foundation → Enterprise gaps that document identifies under "Identity & Authentication" and
 "Access Control."
 
+**What travels is now a token:** [`WAG_TOKENS.md`](WAG_TOKENS.md) replaced what an Actor presents to
+others, and what an enforcing host reads, with OAuth access tokens. The certificates of §3.2–§3.3 remain
+the ledger's record. The status protocol and trust policy described here stay.
+
 ## 1. Core principle
 
 **No party is forced offline; every party can be made untrustworthy.**

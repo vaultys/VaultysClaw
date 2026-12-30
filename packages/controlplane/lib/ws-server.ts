@@ -37,15 +37,22 @@ import {
   CapabilityCertificateDAO,
   CertStatusCheckDAO,
   SensorWorkloadDAO,
+  HookAuditDAO,
+  HookCoverageDAO,
   ServerIdentityDAO,
   CustomCapabilityDAO,
 } from "@/db";
 import { persistChallengerCertificate, selectRedeliverableCertificate } from "./certificates";
 import { isRegisterableKind, MAX_KIND_LENGTH } from "./actor-kinds";
 import { recordEvent } from "./audit";
-import { buildAdminUrl } from "./webhook-payloads";
+import {
+  actorAdminUrl,
+  buildAdminUrl,
+  harnessCoverageDegradedPayload,
+  harnessToolDeniedPayload,
+} from "./webhook-payloads";
 import { WsSender, type AgentSender } from "./agent-sender";
-import { buildActorConfig } from "./actor-config";
+import { buildActorConfig, type ActorConfigResult } from "./actor-config";
 import {
   getKillSwitchState,
   invalidateKillSwitchCache,
@@ -53,7 +60,12 @@ import {
   resolveCertStatus,
   suppressionForActor,
 } from "./kill-switch";
+import { toOAuthError } from "./oauth/errors";
+import { exchangeWag } from "./oauth/exchange";
+import { issueWagFor } from "./oauth/issue";
 import type {
+  AccessTokenIssuedPayload,
+  AccessTokenRequestPayload,
   AuthChallengePayload,
   AuthCompletePayload,
   AuthFailedPayload,
@@ -73,7 +85,18 @@ import type {
   RegisterPayload,
   RegistrationPendingPayload,
   SensorTelemetryPayload,
+  HookAuditPayload,
+  HookCoveragePayload,
+  TokenFailedPayload,
+  WagIssuedPayload,
+  WagRequestPayload,
 } from "./protocol";
+import {
+  coverageDegradations,
+  MAX_DENIAL_EVENTS_PER_BATCH,
+  parseHookAuditBatch,
+  parseHookCoverage,
+} from "./hook-audit";
 
 const logger = pino({ name: "ws-server" });
 const Buf = vCrypto.Buffer;
@@ -115,6 +138,9 @@ function verifyProtocol(challenger: Challenger): boolean {
   return protocol === "p2p" && (service === "register" || service === "auth");
 }
 
+/** A field of an incoming message, ignored unless it is text. */
+const asText = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+
 interface PendingConnection {
   sender: AgentSender;
   sessionId: string;
@@ -133,6 +159,11 @@ interface ConnectedActor {
   sender: AgentSender;
   /** The Actor's own public-key VaultysId, from the completed handshake — used to verify anything they sign afterward (cert_status_request). */
   remoteVid: VaultysId;
+  /**
+   * The completed `auth` challenge: what a token request on this connection is proven against. The bytes
+   * the client sent, not ours: another implementation may encode the same challenge differently.
+   */
+  authChallenge: Uint8Array;
   connectedAt: Date;
   lastSeen: Date;
 }
@@ -142,6 +173,7 @@ interface ConnectedActor {
 interface AwaitingApproval {
   did: string;
   registrationId: string;
+  authChallenge: Uint8Array;
 }
 
 /** In-flight `service: "certificate"` exchange (trust doc §3.2b) — mirrors `PendingConnection`
@@ -368,6 +400,7 @@ export class ControlPlaneWSServer {
           kind: approved.kind,
           sender,
           remoteVid,
+          authChallenge: awaiting.authChallenge,
           connectedAt: new Date(),
           lastSeen: new Date(),
         });
@@ -381,6 +414,7 @@ export class ControlPlaneWSServer {
       this.sendMessage(sender, "auth_complete", { did } satisfies AuthCompletePayload);
       if (capabilities.length === 0) {
         await PendingRegistrationDAO.markDelivered(approved.id);
+        void this.pushActorConfig(did);
       } else {
         this.startCertificateIssuance(sender, approved.id, capabilities);
       }
@@ -466,6 +500,21 @@ export class ControlPlaneWSServer {
         return;
       case "sensor_telemetry":
         void this.handleSensorTelemetry(sender, message.payload as SensorTelemetryPayload);
+        return;
+      case "actor_config_request":
+        void this.handleActorConfigRequest(sender);
+        return;
+      case "hook_audit":
+        void this.handleHookAudit(sender, message.payload as HookAuditPayload);
+        return;
+      case "hook_coverage":
+        void this.handleHookCoverage(sender, message.payload as HookCoveragePayload);
+        return;
+      case "wag_request":
+        void this.handleTokenMessage(sender, message, (actor) => this.issueWag(actor, message));
+        return;
+      case "access_token_request":
+        void this.handleTokenMessage(sender, message, (actor) => this.issueAccessToken(actor, message));
         return;
       default:
         this.sendError(sender, `Unhandled message type: ${message.type}`);
@@ -607,6 +656,7 @@ export class ControlPlaneWSServer {
           kind: existing.kind,
           sender,
           remoteVid: contact,
+          authChallenge: new Uint8Array(Buffer.from(payload.data, "base64")),
           connectedAt: new Date(),
           lastSeen: new Date(),
         });
@@ -667,7 +717,7 @@ export class ControlPlaneWSServer {
           targetId: did,
         });
       }
-      this.awaitingApproval.set(sender, { did, registrationId });
+      this.awaitingApproval.set(sender, { did, registrationId, authChallenge: new Uint8Array(Buffer.from(payload.data, "base64")) });
 
       this.sendMessage(sender, "registration_pending", {
         registrationId,
@@ -687,6 +737,57 @@ export class ControlPlaneWSServer {
     clearTimeout(pending.timer);
     this.pending.delete(pending.sender);
     logger.warn({ sessionId: pending.sessionId, reason }, "Handshake failed");
+  }
+
+  // ─── Tokens (docs/WAG_TOKENS.md §5.2) ────────────────────────────────────
+
+  private async handleTokenMessage(
+    sender: AgentSender,
+    message: ProtocolMessage,
+    run: (actor: ConnectedActor) => Promise<void>
+  ): Promise<void> {
+    const did = this.connectedBySender.get(sender);
+    const actor = did ? this.connected.get(did) : undefined;
+    // A newer connection of the same Actor replaces its entry. This one's handshake is then not the one on
+    // record, so a proof made against it could not verify anyway.
+    if (!actor || actor.sender !== sender) {
+      this.sendError(sender, "Not authenticated");
+      return;
+    }
+    try {
+      await run(actor);
+    } catch (err) {
+      const error = toOAuthError(err);
+      if (error.code === "server_error") logger.error({ err, did }, "Token request failed");
+      this.sendMessage(sender, "token_failed", {
+        inReplyTo: message.messageId,
+        error: error.code,
+        reason: error.message,
+      } satisfies TokenFailedPayload);
+    }
+  }
+
+  private async issueWag(actor: ConnectedActor, message: ProtocolMessage): Promise<void> {
+    const { audience, scope } = (message.payload ?? {}) as WagRequestPayload;
+    const issued = await issueWagFor(actor.did, { audience: asText(audience), scope: asText(scope) });
+    this.sendMessage(actor.sender, "wag_issued", {
+      inReplyTo: message.messageId,
+      ...issued,
+    } satisfies WagIssuedPayload);
+  }
+
+  private async issueAccessToken(actor: ConnectedActor, message: ProtocolMessage): Promise<void> {
+    const request = (message.payload ?? {}) as AccessTokenRequestPayload;
+    const token = await exchangeWag({
+      assertion: asText(request.assertion) ?? "",
+      resource: asText(request.resource),
+      scope: asText(request.scope),
+      proof: { holder: actor.remoteVid, challenge: actor.authChallenge, statement: asText(request.proof) ?? "" },
+    });
+    this.sendMessage(actor.sender, "access_token_issued", {
+      inReplyTo: message.messageId,
+      ...token,
+    } satisfies AccessTokenIssuedPayload);
   }
 
   // ─── Post-auth messages ──────────────────────────────────────────────────
@@ -920,12 +1021,9 @@ export class ControlPlaneWSServer {
       } satisfies CertIssuedPayload);
       logger.info({ did: registration.did, certId }, "Capability certificate delivered via live exchange");
 
-      // A `proxy` Actor cannot enforce on what it just received here: a
-      // challenger-format certificate carries no signed capability metadata, so
-      // it proves live presence but not what was granted (§8.1). Follow up with
-      // an actor_config push, which carries the packcert grant it can actually
-      // re-verify offline — otherwise an admin would issue a certificate, see
-      // "delivered", and have a proxy that still refuses everything.
+      // An enforcing Actor cannot use what it just received: this certificate
+      // proves live presence but carries no signed capabilities. The host grant
+      // in actor_config does.
       void this.pushActorConfig(registration.did);
     } catch (err) {
       logger.error({ err }, "Error during certificate issuance exchange");
@@ -1072,6 +1170,98 @@ export class ControlPlaneWSServer {
     logger.info({ deviceDid, accepted }, "Sensor telemetry accepted");
   }
 
+  /**
+   * A vaultysclaw-hooks agent's audit trail (docs/HARNESS_HOOKS.md): what its
+   * hooks decided on this host. Accepted only from an authenticated
+   * `kind: "harness"` Actor, attributed to the connection's own DID (never a
+   * client-claimed field), validated and capped by `lib/hook-audit.ts`, and
+   * stored idempotently — the agent re-sends a batch whose delivery it could
+   * not confirm.
+   *
+   * Display-only data. Nothing here authorizes or revokes anything; it is the
+   * host's own account of what it enforced.
+   */
+  /**
+   * A vaultysclaw-hooks host's coverage report (docs/HARNESS_HOOKS.md §6). Same
+   * gate as `hook_audit`: an authenticated `harness` Actor, attributed to the
+   * connection's DID. Display-only — the host's own account of itself.
+   */
+  private async handleHookCoverage(sender: AgentSender, payload: HookCoveragePayload): Promise<void> {
+    const did = this.connectedBySender.get(sender);
+    if (!did) {
+      this.sendError(sender, "Not authenticated");
+      return;
+    }
+    const actor = await ActorDAO.findByDid(did);
+    if (!actor || actor.kind !== "harness") {
+      logger.warn({ did, kind: actor?.kind }, "hook_coverage from a non-harness Actor ignored");
+      return;
+    }
+    const report = parseHookCoverage(payload);
+    if (!report) {
+      logger.warn({ did }, "Malformed hook_coverage ignored");
+      return;
+    }
+    try {
+      const before = await HookCoverageDAO.get(did);
+      await HookCoverageDAO.upsert(did, report);
+      const { vendors, host } = coverageDegradations(before, report);
+      if (vendors.length > 0 || host.length > 0) {
+        const performedBy = { did, name: actor.name };
+        await recordEvent({
+          eventType: "harness.coverage_degraded",
+          payload: {
+            ...harnessCoverageDegradedPayload(actor, report, vendors, host),
+            adminUrl: actorAdminUrl(did),
+          },
+          performedBy,
+          targetType: "actor",
+          targetId: did,
+        });
+      }
+    } catch (err) {
+      logger.error({ err, did }, "Failed to store hook coverage");
+    }
+  }
+
+  private async handleHookAudit(sender: AgentSender, payload: HookAuditPayload): Promise<void> {
+    const did = this.connectedBySender.get(sender);
+    if (!did) {
+      this.sendError(sender, "Not authenticated");
+      return;
+    }
+    const actor = await ActorDAO.findByDid(did);
+    if (!actor || actor.kind !== "harness") {
+      logger.warn({ did, kind: actor?.kind }, "hook_audit from a non-harness Actor ignored");
+      return;
+    }
+    const { accepted, rejected, truncated } = parseHookAuditBatch(payload?.events);
+    try {
+      const inserted = await HookAuditDAO.insertMany(did, accepted);
+      logger.info(
+        { did, inserted: inserted.length, duplicates: accepted.length - inserted.length, rejected, truncated },
+        "Hook audit accepted"
+      );
+      // Only rows that are new: a batch re-sent after a dropped connection
+      // inserts nothing and so raises nothing twice.
+      const denied = inserted.filter((e) => e.blocked);
+      const raised = denied.slice(0, MAX_DENIAL_EVENTS_PER_BATCH);
+      const performedBy = { did, name: actor.name };
+      for (const [i, e] of raised.entries()) {
+        const more = i === raised.length - 1 ? denied.length - raised.length : 0;
+        await recordEvent({
+          eventType: "harness.tool_denied",
+          payload: { ...harnessToolDeniedPayload(actor, e, more), adminUrl: actorAdminUrl(did) },
+          performedBy,
+          targetType: "actor",
+          targetId: did,
+        });
+      }
+    } catch (err) {
+      logger.error({ err, did }, "Failed to store hook audit batch");
+    }
+  }
+
   // ─── Send helpers ────────────────────────────────────────────────────────
 
   /**
@@ -1093,34 +1283,57 @@ export class ControlPlaneWSServer {
    * "unenforced".
    */
   async pushActorConfig(did: string): Promise<boolean> {
+    return (await this.sendActorConfig(did, false)) !== null;
+  }
+
+  /**
+   * An enforcing host renewing its grant, every few minutes at most. Recorded like a status check,
+   * which is what it is: the certificate's page shows when its holder last heard from us.
+   */
+  private async handleActorConfigRequest(sender: AgentSender): Promise<void> {
+    const did = this.connectedBySender.get(sender);
+    const kind = did && this.connected.get(did)?.kind;
+    if (!did || (kind !== "harness" && kind !== "proxy")) {
+      this.sendError(sender, "Not an authenticated enforcing Actor");
+      return;
+    }
+    const sent = await this.sendActorConfig(did, true);
+    if (sent?.certId) {
+      this.statusCheckBuffer.push({ certId: sent.certId, requesterDid: did, status: "active", checkedAt: new Date() });
+    }
+  }
+
+  /** `renewal` keeps the routine case out of the log. */
+  private async sendActorConfig(did: string, renewal: boolean): Promise<ActorConfigResult | null> {
     const actor = this.connected.get(did);
-    if (!actor) return false;
+    if (!actor) return null;
 
     try {
       const result = await buildActorConfig(did);
-      if (!result) return false;
-
-      for (const warning of result.warnings) {
-        // Warnings describe a proxy that will enforce less than its admin
-        // expects — the state that looks identical to a working one, so it has
-        // to be loud somewhere even when nobody is looking at the panel.
-        logger.warn({ did, warning }, "Proxy configuration warning");
-      }
+      if (!result) return null;
 
       this.sendMessage(actor.sender, "actor_config", result.payload);
+      if (renewal) return result;
+
+      for (const warning of result.warnings) {
+        // Warnings describe an Actor that does not enforce what its admin
+        // expects, which looks identical to a working one, so it has to be loud
+        // somewhere even when nobody is looking at the panel.
+        logger.warn({ did, warning }, "Actor configuration warning");
+      }
       logger.info(
         {
           did,
-          hasGrant: result.payload.grantToken !== null,
+          certId: result.certId ?? null,
           hasRuleSet: result.payload.ruleSetToken !== null,
           failClosed: result.payload.trust.failClosed,
         },
         "Pushed actor config"
       );
-      return true;
+      return result;
     } catch (err) {
       logger.error({ did, err }, "Failed to build actor config; the agent keeps its last verified config");
-      return false;
+      return null;
     }
   }
 
@@ -1209,10 +1422,13 @@ export class ControlPlaneWSServer {
       )
     );
 
-    for (const actor of targets) {
-      this.sendMessage(actor.sender, "kill_switch", payload);
-      actor.sender.close();
-    }
+    for (const actor of targets) this.sendMessage(actor.sender, "kill_switch", payload);
+    // A host that enforces for itself keeps deciding on its last grant once cut off, so it is first
+    // given one without any right.
+    const enforcing = targets.filter((a) => a.kind === "harness" || a.kind === "proxy");
+    for (const actor of targets) if (!enforcing.includes(actor)) actor.sender.close();
+    await this.pushActorConfigMany(enforcing.map((a) => a.did));
+    for (const actor of enforcing) actor.sender.close();
     logger.warn(
       { scope: payload.scope, workspaceId: row.workspaceId, reason: row.reason, disconnected: targets.length },
       "Kill switch armed — disconnected covered Actors"

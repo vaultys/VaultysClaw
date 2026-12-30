@@ -1,31 +1,9 @@
-// Package grant verifies capability-grant certificates offline, against the
-// control plane's public key alone.
+// Package grant verifies what the control plane signs with its VaultysID,
+// offline, against its pinned public key alone (see Anchor): the envelope shared
+// by rule sets, pushed settings, certificate statuses and the seal of a host
+// grant, and the certificate-status exchange.
 //
-// Why this exists rather than reusing internal/vconn's CapabilityState: that
-// type persists the granted capability list as plain JSON with no signature
-// over it, because a Challenger certificate carries no signed metadata (see
-// the control plane's CertIssuedPayload doc comment — a Go-side Challenger bug
-// makes non-empty signed metadata unverifiable, so capabilities travel as a
-// plain adjacent field). For telemetry that is acceptable: the worst case is a
-// sensor reporting something it should not. For *enforcement* it is not —
-// anyone with local write access to that file would grant themselves
-// internet_access. docs/PROXY_ARCHITECTURE.md §9.2.
-//
-// So the intercept path runs on a packcert-format grant instead
-// (packages/policy/src/certs/capability-grant.ts), whose msgpack body is
-// covered by the control plane's signature and is therefore re-verifiable
-// after a restart with no live connection.
-//
-// # What a signed grant does and does not prove
-//
-// A verified grant token proves *what was granted*: capabilities, scope,
-// limits, expiry, and the agent it was granted to. It cannot prove the grant is
-// still valid, because revocation is a control-plane fact recorded after
-// issuance and deliberately not in the signed bytes. Current status is
-// therefore asserted separately by the config push, and that assertion is only
-// as fresh as the last successful sync — which is exactly what
-// docs/PROXY_ARCHITECTURE.md §7.1's staleness bound governs. Never treat a
-// valid signature as evidence a certificate is live.
+// The rights a host enforces are not here: see wag.VerifyHostGrant.
 package grant
 
 import (
@@ -33,12 +11,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/vaultys/vaultysid/go/pkg/vaultysid"
-	"github.com/vmihailenco/msgpack/v5"
-
-	"github.com/vaultys/VaultysClaw/sdk-go/authz"
 )
 
 var (
@@ -48,39 +22,10 @@ var (
 	// the identity it was checked against. Never retry, never degrade to
 	// unverified use — this is either the wrong trust anchor or a forgery.
 	ErrBadSignature = errors.New("grant: signature verification failed")
-	// ErrWrongType means the payload verified but is not a capability grant
-	// (e.g. an intent or peer-grant cert reached this code path).
-	ErrWrongType = errors.New("grant: not a capability_grant certificate")
-	// ErrExpired means the grant verified but its own signed expiry has
-	// passed. Distinguished from ErrBadSignature so a caller can report the
-	// difference: one is an operational condition, the other is an attack or a
-	// misconfiguration.
-	ErrExpired = errors.New("grant: certificate has expired")
+	// ErrWrongType means the payload verified but is another kind of statement
+	// than the one expected.
+	ErrWrongType = errors.New("grant: signed statement of the wrong type")
 )
-
-// certType is the discriminator packages/policy writes into every grant body.
-const certType = "capability_grant"
-
-// Body mirrors packages/policy/src/certs/capability-grant.ts's
-// CapabilityGrantBody field for field, under the same msgpack keys the
-// TypeScript signer emits.
-//
-// These wire structs are deliberately separate from internal/authz's — that
-// package stays pure logic with no serialization dependency, and an explicit
-// conversion (ToCertificate) is a place a mismatch can be tested rather than a
-// silent shared-struct assumption.
-type Body struct {
-	Type                string      `msgpack:"type"`
-	CertID              string      `msgpack:"certId"`
-	AgentDID            string      `msgpack:"agentDid"`
-	WorkspaceID         *string     `msgpack:"workspaceId"`
-	GrantedCapabilities []string    `msgpack:"grantedCapabilities"`
-	ResourceLimits      *WireLimits `msgpack:"resourceLimits"`
-	Scope               *WireScope  `msgpack:"scope"`
-	RequestCert         string      `msgpack:"requestCert"`
-	IssuedAt            int64       `msgpack:"issuedAt"`
-	ExpiresAt           *int64      `msgpack:"expiresAt"`
-}
 
 // WireLimits mirrors packages/policy's ResourceLimits on the wire.
 type WireLimits struct {
@@ -146,75 +91,4 @@ func Open(serverID *vaultysid.VaultysID, token string) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %v", ErrBadSignature, err)
 	}
 	return rawBody, nil
-}
-
-// Verify checks token's signature against serverID and returns its decoded
-// body. Fully offline: no network, no clock skew allowance, no control-plane
-// round trip — the only input beyond the token is the control plane's public
-// key (see Anchor).
-//
-// now is injected rather than read from the clock so the expiry check is
-// testable; pass time.Now() in production.
-func Verify(serverID *vaultysid.VaultysID, token string, now time.Time) (*Body, error) {
-	rawBody, err := Open(serverID, token)
-	if err != nil {
-		return nil, err
-	}
-
-	// Decoding happens only after the signature checks out, so a malformed or
-	// hostile payload never reaches the decoder on an unverified path.
-	var body Body
-	if err := msgpack.Unmarshal(rawBody, &body); err != nil {
-		return nil, fmt.Errorf("%w: decoding body: %v", ErrMalformed, err)
-	}
-
-	if body.Type != certType {
-		return nil, fmt.Errorf("%w: got type %q", ErrWrongType, body.Type)
-	}
-	if body.ExpiresAt != nil && *body.ExpiresAt <= now.UnixMilli() {
-		return nil, fmt.Errorf("%w: expired at %d", ErrExpired, *body.ExpiresAt)
-	}
-
-	return &body, nil
-}
-
-// ToCertificate converts a verified grant body into the shape
-// internal/authz decides on.
-//
-// status is supplied by the caller, not read from the body, because a signed
-// grant cannot carry its own revocation state (see the package comment). Pass
-// the status the control plane most recently asserted for this certificate —
-// and honour the staleness bound on that assertion before trusting it.
-func (b *Body) ToCertificate(status authz.CertificateStatus) authz.Certificate {
-	caps := make([]authz.Capability, 0, len(b.GrantedCapabilities))
-	for _, c := range b.GrantedCapabilities {
-		caps = append(caps, authz.Capability(c))
-	}
-
-	cert := authz.Certificate{
-		ID:           b.CertID,
-		AgentDID:     b.AgentDID,
-		Capabilities: caps,
-		Status:       status,
-		IssuedAt:     b.IssuedAt,
-		ExpiresAt:    b.ExpiresAt,
-	}
-
-	if l := b.ResourceLimits; l != nil {
-		cert.ResourceLimits = &authz.ResourceLimits{
-			MaxTokensPerDay:    l.MaxTokensPerDay,
-			MaxRequestsPerHour: l.MaxRequestsPerHour,
-			AllowedDomains:     l.AllowedDomains,
-		}
-	}
-	if s := b.Scope; s != nil {
-		cert.Scope = &authz.CertScope{
-			Resource:        s.Resource,
-			ResourcePattern: s.ResourcePattern,
-			MaxUses:         s.MaxUses,
-			Purpose:         s.Purpose,
-		}
-	}
-
-	return cert
 }

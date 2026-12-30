@@ -16,7 +16,14 @@ import { defineVideo } from "../factory";
  * ffmpeg built with libass — and the page already says whose screen it is (header, active tab).
  */
 
-type Console = { status: string; flight: string; mode: string; revokedAt: number | null; staple: { status: string } | null };
+type Console = {
+  status: string;
+  flight: string;
+  mode: string;
+  revokedAt: number | null;
+  token: { expiresInMs: number } | null;
+  pending: { inConsole: boolean } | null;
+};
 type State = {
   consoles: Record<string, Console>;
   enrolment: { drone: { runtime: string; approvedAt: number | null }; human: { invite: { url: string } | null } };
@@ -45,14 +52,18 @@ async function cleanSlate(api: APIRequestContext) {
   const { post, state } = await presenter(api);
   for (const key of DRONES) {
     const c = (await state()).consoles[key];
-    if (c.revokedAt || c.status !== "certifié") await post("/reset", { key });
+    if (c.revokedAt || (c.status !== "certifié" && !c.pending)) await post("/reset", { key });
     await post("/mode", { key, mode: "operator" });
+    // A renewed identity waits for an administrator in the console. The film has none signed in,
+    // so it uses the stand shortcut — the console path is the demonstrator's to show, not this setup's.
+    await expect.poll(async () => (await state()).consoles[key].status !== "connexion", { timeout: 30_000 }).toBe(true);
+    if ((await state()).consoles[key].pending) await post("/approve", { key });
   }
   await post("/enroll/reset");
   await expect
     .poll(async () => {
       const s = await state();
-      const drones = DRONES.every((k) => s.consoles[k].status === "certifié" && s.consoles[k].staple?.status === "active");
+      const drones = DRONES.every((k) => s.consoles[k].status === "certifié" && (s.consoles[k].token?.expiresInMs ?? 0) > 0);
       return drones && s.enrolment.drone.runtime === "pending_approval";
     }, { timeout: 60_000, intervals: [1000] })
     .toBe(true);
@@ -187,6 +198,14 @@ defineVideo(
       await demo.pause(600);
       await demo.hover(page.locator("#trace"));
       await radio;
+
+      // Its genuine grant, stolen: refused by the real token endpoint, bare and with the thief's own key.
+      const stolen = demo.say("stolenGrant");
+      await demo.pause(800);
+      await demo.click(page.locator('#attack-actions .act[data-steal="1"]'));
+      await expect(page.locator("#trace")).toContainText("WAG volé inutilisable");
+      await demo.hover(page.locator("#trace"));
+      await stolen;
 
       // Meanwhile, it attacks every drone in range: shields on the map.
       await toFleet();

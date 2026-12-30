@@ -865,9 +865,9 @@ const CONFORMANCE = [
     desc: "One grammar for capability names, mirrored in packages/policy and sdk-go/capability. Never validate a name by hand.",
   },
   {
-    file: "grant-fixture.json",
+    file: "wag-fixture.json",
     count: "TS-signed",
-    desc: "Signed on the TypeScript side, verified on the Go side. Offline grant verification, proven across the boundary.",
+    desc: "Tokens and host grants signed in TypeScript, verified on both sides, down to the error code of each refusal.",
   },
 ];
 

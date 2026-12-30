@@ -5,12 +5,12 @@
  * off by revocation. A mission-prep tab enrols a new drone and a new person on screen.
  *
  * Every member is an `ActorRuntime` with its own VaultysId against the isolated simulator control
- * plane: certificates are really issued, statuses really signed, and every peer decision below is
- * a signature check against the control plane's key. The presenter owns the radio (an in-memory
+ * plane: certificates are really issued, access tokens really signed, and every peer decision below
+ * is a signature check against the control plane's token keys. The presenter owns the radio (an in-memory
  * bus) and the attacker; it never decides an authorization itself.
  *
  * Database writes, all against the disposable simulator database only (`assertDemoTarget`):
- * registry entries and workspace for the fictional operation, approval of `ecw-` registrations
+ * registry entries, workspace and mesh service for the fictional operation, approval of `ecw-` registrations
  * (the same back door as `simulator approve` — on arrival for the fleet, on the officer's click for
  * the newcomer), invitations for the person being enrolled (redeemed through the control plane's own
  * invite page), and the stand shortcut for revocation — a ledger write plus an audit entry. Revoking
@@ -21,22 +21,27 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { VaultysId } from "@vaultys/id";
+import { Challenger, VaultysId, crypto as vcrypto } from "@vaultys/id";
+import { BrowserChannel } from "@vaultys/channel-browser";
 import { ActorRuntime, loadOrCreateIdentity } from "@vaultysclaw/sdk";
 import { prisma, disconnect, allowedForKind, upsertPeople } from "../db.js";
+import { issueStandingGrant, serverIdentity } from "../grants.js";
 import { assertDemoTarget } from "../guided/checks.js";
 import {
   CONSOLE_DRONES,
   ENROLL_KEY,
   FLEET,
   NEW_PILOT,
+  CIM_HOLDER,
+  VALIDATE_RIGHT,
   OFFICER,
   PILOT,
   orderRequirements,
   NAME_PREFIX,
   REGISTRY,
   SPOTLIGHT_KEY,
-  STAPLE_TTL_SECONDS,
+  MESH_RESOURCE,
+  TOKEN_TTL_SECONDS,
   WORKSPACE_SLUG,
   actionsFor,
   requirementFor,
@@ -44,8 +49,9 @@ import {
   type DroneType,
   type MemberSpec,
 } from "./scenario.js";
-import { decodeCertUnsafe } from "@vaultysclaw/policy";
-import { forgeStaple, peekStaple, signFleetMessage, verifyFleetMessage, type Verdict } from "./mesh.js";
+import { decodeCertUnsafe, openCert, signCert } from "@vaultysclaw/policy";
+import { forgeToken, peekToken, signFleetMessage, verifyFleetMessage, type Verdict } from "./mesh.js";
+import { MemberToken, presentGrant, registerService, TokenKeys } from "../tokens.js";
 
 const PORT = 3012;
 const wsUrl = process.env.CONTROLPLANE_WS_URL ?? "";
@@ -54,12 +60,13 @@ const db = prisma(process.env.DATABASE_URL);
 const token = randomBytes(32).toString("hex");
 const consoleUrl = "http://localhost:3003";
 const dataRoot = path.resolve(".simdata/ecw");
-const TTL_MS = STAPLE_TTL_SECONDS * 1000;
+const keys = new TokenKeys(consoleUrl, MESH_RESOURCE);
 const MAX_MESSAGE_AGE_MS = 4_000;
 const pages = {
   fleet: await fs.readFile(new URL("./fleet.html", import.meta.url), "utf8"),
   drone: await fs.readFile(new URL("./drone.html", import.meta.url), "utf8"),
   fleet3d: await fs.readFile(new URL("./fleet3d.js", import.meta.url), "utf8"),
+  enrolment: await fs.readFile(new URL("./enrolment.html", import.meta.url), "utf8"),
 };
 
 /** three.js, served from node_modules: the page's CSP allows no CDN, and a stand cannot count on
@@ -119,8 +126,7 @@ interface Member {
   flight: Flight;
   phase: number;
   seen: RecentIds;
-  /** The newest staple that said "active" — what an attacker holding this member keeps replaying. */
-  lastActiveStaple: string | null;
+  tokens: MemberToken;
   accepted: number;
   rejected: number;
 }
@@ -169,6 +175,8 @@ interface DroneConsole {
   cert: { id: string; status: string; revokedAt: number | null; revokedBy: string | null } | null;
   revokedSeenAt: number | null;
   isolatedAt: number | null;
+  /** The stand shortcut was used: approve this pending identity from here instead of the console. */
+  approveHere: boolean;
 }
 
 const freshConsole = (d: (typeof CONSOLE_DRONES)[number]): DroneConsole => ({
@@ -182,6 +190,7 @@ const freshConsole = (d: (typeof CONSOLE_DRONES)[number]): DroneConsole => ({
   cert: null,
   revokedSeenAt: null,
   isolatedAt: null,
+  approveHere: false,
 });
 
 const members = new Map<string, Member>();
@@ -212,6 +221,8 @@ let workspaceId = "";
 let adminDid: string | null = null;
 let pilotHumanDid: string | null = null;
 let officerDid: string | null = null;
+/** Cne Bernard's own VaultysID: the key that signs a validation. */
+let validatorVid: VaultysId | null = null;
 let ready = false;
 let fatal = "";
 let shuttingDown = false;
@@ -281,7 +292,7 @@ async function startMember(spec: MemberSpec): Promise<Member> {
     flight: spec.kind === "ugv" && !consoles.has(spec.key) ? "patrol" : "ground",
     phase: (FLEET.indexOf(spec) * 1.7) % (Math.PI * 2),
     seen: new RecentIds(),
-    lastActiveStaple: null,
+    tokens: new MemberToken(runtime, MESH_RESOURCE),
     accepted: 0,
     rejected: 0,
   };
@@ -322,11 +333,12 @@ async function ensureFixtures() {
       description: "Démonstrateur ECW — flotte autonome fictive",
       color: "#0ea5e9",
       certFailMode: "closed",
-      certStapleTtlSeconds: STAPLE_TTL_SECONDS,
+      certStapleTtlSeconds: TOKEN_TTL_SECONDS,
     },
-    update: { certFailMode: "closed", certStapleTtlSeconds: STAPLE_TTL_SECONDS },
+    update: { certFailMode: "closed", certStapleTtlSeconds: TOKEN_TTL_SECONDS },
   });
   workspaceId = workspace.id;
+  await registerService(db, MESH_RESOURCE, "Radio de la flotte SENTINELLE (fictive)", adminDid ?? "system:ecw-demo");
 
   // The field pilot is a person, so a `kind: "human"` Actor written straight into the ledger like
   // the simulator's population (humans onboard through login, never the WS handshake). What talks
@@ -341,16 +353,31 @@ async function ensureFixtures() {
   // Approvals, invitations and the stand's revocations are the officer's acts, unless a console
   // admin exists — then they are theirs, as they would be in the console.
   officerDid = adminDid ?? officer.did;
+  validatorVid = officer;
+  // The validator's right is a certificate like any other: issued once, checked live on every
+  // validation, revocable from the console like the rest.
+  const holds = await db.capabilityCertificate.findFirst({
+    where: { agentDid: officer.did, status: "active", capabilities: { array_contains: [VALIDATE_RIGHT] } },
+  });
+  if (!holds) await issueStandingGrant(db, await serverIdentity(db), officer.did, [VALIDATE_RIGHT as never], "system:ecw-demo");
 }
 
 /** Approve this demo's pending registrations with each member's profile — the presenter standing
  *  in for the admin, exactly as `simulator approve` does. The reconnect is what collects the grant
  *  over a real certificate exchange. The newcomer is approved only once the officer has clicked. */
+/** A console drone on a renewed identity (after "Réinitialiser"), not yet approved by the stand
+ *  shortcut: its approval belongs to an administrator, in the console. */
+const awaitsConsole = (m: Member) => {
+  const c = consoleOf(m);
+  return Boolean(c) && genOf(m.spec.key) > 1 && !c!.approveHere;
+};
+
 async function approvePending() {
   const registry = new Set((await db.customCapability.findMany({ select: { name: true } })).map((r) => r.name));
   for (const m of members.values()) {
     if (m.runtime.getStatus() !== "pending_approval") continue;
     if (m.spec.enroll && !enrolment.droneApprovedAt) continue;
+    const renewed = awaitsConsole(m);
     const did = m.runtime.getDid();
     if (!did || !m.name.startsWith(NAME_PREFIX)) continue;
     const reg = await db.pendingRegistration.findFirst({
@@ -358,6 +385,16 @@ async function approvePending() {
       orderBy: { createdAt: "desc" },
     });
     if (!reg) continue;
+    if (renewed) {
+      // A renewed console drone onboards the normal way: it stays pending until an administrator
+      // approves it in the control plane's console. All the demonstrator writes is where it
+      // should land (`targetWorkspaceId`), which grants nothing — the admin still chooses its rights.
+      if (reg.targetWorkspaceId !== workspaceId) {
+        await db.pendingRegistration.update({ where: { id: reg.id }, data: { targetWorkspaceId: workspaceId } });
+        log("info", m.spec.label, "Nouvelle identité en attente d'approbation dans le control plane");
+      }
+      continue;
+    }
     const builtins = allowedForKind(m.spec.kind);
     const granted = m.spec.capabilities.filter((c) => registry.has(c) || builtins.includes(c));
     const ownerDid = m.spec.key === "pilote" ? pilotHumanDid : officerDid;
@@ -447,9 +484,9 @@ function position(m: Member, t: number): { x: number; y: number } | null {
 // ─── The radio ─────────────────────────────────────────────────────────────────
 
 const certified = (m: Member) => m.runtime.getStatus() === "connected" && m.runtime.getCertStatus().status !== null;
-/** An honest member only transmits once it holds a staple to attach — right after `cert_issued`
- *  there is a certificate but no signed status yet, and sending then would only be refused. */
-const canSend = (m: Member) => certified(m) && m.runtime.getStatusStaple() !== null;
+/** An honest member only transmits while it holds a token to attach: right after `cert_issued` there
+ *  is a certificate but no token yet, and sending then would only be refused. */
+const canSend = (m: Member) => certified(m) && m.tokens.current() !== null;
 /** A console drone the third party currently speaks for. */
 const hijacked = (m: Member) => consoleOf(m)?.mode === "compromised";
 
@@ -458,9 +495,9 @@ async function transmit(
   to: Member,
   messageType: string,
   payload: Record<string, unknown>,
-  opts: { staple?: string | null; signer?: VaultysId; from?: string } = {}
+  opts: { token?: string | null; signer?: VaultysId; from?: string } = {}
 ): Promise<Verdict | null> {
-  const anchor = to.runtime.controlPlaneIdentity();
+  const anchor = keys.anchorFor(to.runtime);
   const requirement = requirementFor(messageType);
   if (!anchor || !requirement) return null;
   const message = await signFleetMessage(opts.signer ?? from.vid, {
@@ -468,12 +505,11 @@ async function transmit(
     messageType,
     payload,
     sentAt: Date.now(),
-    staple: opts.staple === undefined ? from.runtime.getStatusStaple() : opts.staple,
+    token: opts.token === undefined ? from.tokens.current() : opts.token,
     from: opts.from,
   });
-  const verdict = verifyFleetMessage(anchor, message, {
+  const verdict = await verifyFleetMessage(anchor, message, {
     requirement,
-    stapleTtlMs: TTL_MS,
     maxMessageAgeMs: MAX_MESSAGE_AGE_MS,
     seen: to.seen,
   });
@@ -486,8 +522,9 @@ async function transmit(
     counters.rejected++;
     logThrottled(`${from.spec.key}:${verdict.check}`, "deny", to.spec.label, `Refuse ${from.spec.label} : ${verdict.reason}`);
     const c = consoleOf(from);
-    if (c && c.revokedSeenAt && !c.isolatedAt && ["status", "proof-age"].includes(verdict.check)) {
-      c.isolatedAt = Date.now();
+    if (c && c.revokedSeenAt && !c.isolatedAt && ["token", "token-age"].includes(verdict.check)) {
+      // From when its last token ended, not from when a peer next happened to hear it.
+      c.isolatedAt = Math.min(Date.now(), peekToken(from.tokens.last)?.expiresAt ?? Infinity);
       log("alert", "Flotte", `${from.spec.label} est isolé : plus aucun pair n'accepte ses messages`);
     }
   }
@@ -523,10 +560,10 @@ async function meshTick() {
         continue;
       }
     }
-    const staple = isAttacker ? m.lastActiveStaple : undefined;
+    const token = isAttacker ? m.tokens.last : undefined;
     const pos = position(m, t)!;
     for (const to of [c2(), ...nearest(m, t, 2)]) {
-      if (certified(to)) await transmit(m, to, "telemetry", { x: Math.round(pos.x), y: Math.round(pos.y) }, { staple });
+      if (certified(to)) await transmit(m, to, "telemetry", { x: Math.round(pos.x), y: Math.round(pos.y) }, { token });
     }
   }
   const analyst = members.get("ia-analyste")!;
@@ -543,22 +580,23 @@ async function meshTick() {
     for (const c of consoles.values()) {
       if (c.mode !== "compromised") continue;
       const m = memberOf(c);
-      await transmit(m, analyst, "intel", { image: "FAUX-CONTACT", note: "injecté par l'attaquant" }, { staple: m.lastActiveStaple });
+      await transmit(m, analyst, "intel", { image: "FAUX-CONTACT", note: "injecté par l'attaquant" }, { token: m.tokens.last });
     }
   }
 }
 
 // ─── The third party on the radio ──────────────────────────────────────────────
 
-/** How any member receives an order: signed by its sender, carrying a proof that the sender holds
+/** How any member receives an order: signed by its sender, carrying a token saying the sender holds
  *  the right *this* order needs (`orderRequirements` — any order for `fleet:command`, movement
  *  orders only for `fleet:command.flight`), fresh, never seen before, and addressed to *it*. The
  *  action is read from the order itself; the signature check is what makes that safe to trust. */
-function receiveOrder(to: Member, order: string): Verdict {
+async function receiveOrder(to: Member, order: string): Promise<Verdict> {
   const asked = (decodeCertUnsafe(order) as { payload?: { action?: string } } | null)?.payload?.action;
-  return verifyFleetMessage(to.runtime.controlPlaneIdentity()!, order, {
+  const anchor = keys.anchorFor(to.runtime);
+  if (!anchor) throw new Error(`${to.spec.label} n'est pas encore connecté.`);
+  return verifyFleetMessage(anchor, order, {
     requirement: orderRequirements(asked),
-    stapleTtlMs: TTL_MS,
     maxMessageAgeMs: MAX_MESSAGE_AGE_MS,
     seen: to.seen,
     audience: to.runtime.getDid() ?? undefined,
@@ -567,9 +605,8 @@ function receiveOrder(to: Member, order: string): Verdict {
 
 /** An order the third party puts on the air. The recipient decides with exactly the checks it
  *  applies to a real order — nothing here marks it as hostile. */
-function injectOrder(to: Member, order: string, what: string): Verdict | null {
-  if (!to.runtime.controlPlaneIdentity()) return null;
-  const verdict = receiveOrder(to, order);
+async function injectOrder(to: Member, order: string, what: string): Promise<Verdict> {
+  const verdict = await receiveOrder(to, order);
   attack.attempts++;
   if (verdict.accepted) attack.accepted++;
   links.push({ from: ATTACKER_KEY, to: to.spec.key, ok: verdict.accepted, type: "command", at: Date.now() });
@@ -577,25 +614,25 @@ function injectOrder(to: Member, order: string, what: string): Verdict | null {
     `attack:${to.spec.key}:${verdict.check}`,
     verdict.accepted ? "alert" : "deny",
     to.spec.label,
-    `${verdict.accepted ? "EXÉCUTE" : "Rejette"} un ${what} venu du tiers radio — ${verdict.reason}`
+    `${verdict.accepted ? "Exécute" : "Rejette"} un ${what} venu du tiers radio — ${verdict.reason}`
   );
   return verdict;
 }
 
 /**
  * While a console is in radio mode the third party keeps trying, against drones it can reach: an
- * order it forges while claiming to be the C2 (with the C2's genuine staple, sniffed off the air),
+ * order it forges while claiming to be the C2 (with the C2's genuine token, sniffed off the air),
  * and a replay of the last real C2 order it recorded, retargeted at another drone.
  */
 async function attackerTick() {
   if (![...consoles.values()].some((c) => c.mode === "radio")) return;
   attacker ??= (await VaultysId.generateMachine()).toVersion(1);
   const captured = [...consoles.values()].map((c) => c.capturedCommand).find(Boolean) ?? null;
-  const targets = [...members.values()].filter((m) => (m.spec.kind === "drone" || m.spec.kind === "ugv") && certified(m));
+  const targets = [...members.values()].filter((m) => (m.spec.kind === "drone" || m.spec.kind === "ugv") && certified(m) && keys.anchorFor(m.runtime));
   for (let i = 0; i < 2 && targets.length; i++) {
     const to = targets.splice(Math.floor(Math.random() * targets.length), 1)[0];
     if (i === 1 && captured) {
-      injectOrder(to, captured, "ordre C2 capturé et rejoué");
+      await injectOrder(to, captured, "ordre C2 capturé et rejoué");
       continue;
     }
     const order = await signFleetMessage(attacker, {
@@ -603,10 +640,10 @@ async function attackerTick() {
       messageType: "command",
       payload: { action: "payload", target: to.runtime.getDid() },
       sentAt: Date.now(),
-      staple: c2().runtime.getStatusStaple(),
+      token: c2().tokens.last,
       from: c2().vid.did,
     });
-    injectOrder(to, order, "ordre forgé « Larguer la charge »");
+    await injectOrder(to, order, "ordre forgé « Larguer la charge »");
   }
 }
 
@@ -630,10 +667,10 @@ function fleetRecipients(m: Member, action: DroneAction): { targets: Member[]; t
   return { targets, type };
 }
 
-async function deliverFleetAction(m: Member, action: DroneAction, staple: string | null, steps: TraceStep[]): Promise<boolean> {
+async function deliverFleetAction(m: Member, action: DroneAction, token: string | null, steps: TraceStep[]): Promise<boolean> {
   const { targets, type } = fleetRecipients(m, action);
   const verdicts: Array<[Member, Verdict | null]> = [];
-  for (const to of targets) verdicts.push([to, await transmit(m, to, type, { action: action.id }, { staple })]);
+  for (const to of targets) verdicts.push([to, await transmit(m, to, type, { action: action.id }, { token })]);
   const ok = verdicts.filter(([, v]) => v?.accepted).length;
   const refusal = verdicts.find(([, v]) => v && !v.accepted);
   steps.push({
@@ -654,13 +691,13 @@ async function runAction(c: DroneConsole, actionId: string, forge = false): Prom
   const action = actionsFor(c.type).find((a) => a.id === actionId);
   if (!action) throw new Error("Action inconnue pour ce drone");
   const m = memberOf(c);
-  if (!m.runtime.controlPlaneIdentity()) throw new Error(`${m.spec.label} n'est pas encore connecté.`);
+  if (!keys.anchorFor(m.runtime)) throw new Error(`${m.spec.label} n'est pas encore connecté.`);
   const mode = c.mode;
   const steps: TraceStep[] = [];
   const finish = (allowed: boolean, summary: string): Trace => {
     c.lastTrace = { at: new Date().toISOString(), action: action.id, label: action.label, mode, steps, allowed, summary };
     c.lastResults[action.id] = { allowed, at: c.lastTrace.at, mode };
-    log(allowed ? "ok" : "deny", m.spec.label, `${modeLabel(mode)} · ${action.label} → ${allowed ? "EXÉCUTÉ" : "REFUSÉ"}`);
+    log(allowed ? "ok" : "deny", m.spec.label, `${modeLabel(mode)} · ${action.label} → ${allowed ? "exécuté" : "refusé"}`);
     return c.lastTrace;
   };
 
@@ -671,9 +708,9 @@ async function runAction(c: DroneConsole, actionId: string, forge = false): Prom
       detail: "Aucun ordre du C2 : le module de communication compromis agit directement, avec la clé du drone",
     });
   } else {
-    // The C2 (or the pilot's terminal) signs the order with its own key and staple; the radio
-    // carries it. In radio mode the attacker forges it instead — having sniffed the C2's (genuine)
-    // staple off the air.
+    // The C2 (or the pilot's terminal) signs the order with its own key and attaches its token; the
+    // radio carries it. In radio mode the attacker forges it instead — having sniffed the C2's
+    // (genuine) token off the air.
     const from = mode === "pilot" ? pilotTerminal() : c2();
     if (mode === "radio") attacker ??= (await VaultysId.generateMachine()).toVersion(1);
     const order = await signFleetMessage(mode === "radio" ? attacker! : from.vid, {
@@ -681,18 +718,19 @@ async function runAction(c: DroneConsole, actionId: string, forge = false): Prom
       messageType: "command",
       payload: { action: action.id, target: m.runtime.getDid() },
       sentAt: Date.now(),
-      staple: from.runtime.getStatusStaple(),
+      token: from.tokens.current(),
       from: from.vid.did,
     });
-    if (mode === "operator" || mode === "pilot") c.capturedCommand = order;
-    const verdict = mode === "radio" ? injectOrder(m, order, "ordre forgé")! : receiveOrder(m, order);
+    const verdict = await (mode === "radio" ? injectOrder(m, order, "ordre forgé") : receiveOrder(m, order));
+    // Worth replaying only if it worked: an order refused the first time proves nothing the second.
+    if (mode !== "radio" && verdict.accepted) c.capturedCommand = order;
     steps.push({
       layer:
         mode === "radio"
           ? "Ordre reçu par radio (émetteur se disant C2)"
           : mode === "pilot"
-            ? "Ordre du pilote (terminal : signature + preuve)"
-            : "Ordre du C2 (signature + preuve)",
+            ? "Ordre du pilote (terminal : signature + jeton)"
+            : "Ordre du C2 (signature + jeton)",
       ok: verdict.accepted,
       detail: verdict.accepted
         ? `Signé par ${from.spec.label}, qui détient ${orderRequirements(action.id)
@@ -735,31 +773,64 @@ async function runAction(c: DroneConsole, actionId: string, forge = false): Prom
   }
 
   if (action.scope === "fleet") {
-    let staple = mode === "compromised" ? m.lastActiveStaple : m.runtime.getStatusStaple();
+    let token = mode === "compromised" ? m.tokens.last : m.tokens.current();
     if (forge) {
-      attacker ??= (await VaultysId.generateMachine()).toVersion(1);
-      const cert = peekStaple(m.lastActiveStaple);
-      staple = await forgeStaple(attacker, m.vid.did, cert?.certId ?? "forged", [...REGISTRY.map((r) => r.name)]);
-      steps.push({ layer: "Preuve jointe", ok: null, detail: "Preuve FORGÉE : s'octroie toutes les capacités, signée avec la clé de l'attaquant" });
+      token = await forgeToken(keys.anchorFor(m.runtime)!, m.vid, REGISTRY.map((r) => r.name));
+      steps.push({ layer: "Jeton joint", ok: null, detail: "Jeton FORGÉ : s'octroie toutes les capacités, signé avec la clé de l'attaquant" });
     } else if (mode === "compromised") {
-      const age = peekStaple(staple);
-      steps.push({
-        layer: "Preuve jointe",
-        ok: null,
-        detail: age ? `Dernière preuve « active » détenue, âgée de ${Math.round((Date.now() - age.checkedAt) / 1000)} s` : "Aucune preuve",
-      });
+      steps.push({ layer: "Jeton joint", ok: null, detail: describeToken(token) });
     }
-    const accepted = await deliverFleetAction(m, action, staple, steps);
+    const accepted = await deliverFleetAction(m, action, token, steps);
     if (!accepted) return finish(false, "Refusé par la flotte");
   }
   applyEffect(m, action);
   return finish(true, action.effect);
 }
 
+/** The last token a member obtained, in words. */
+function describeToken(token: string | null): string {
+  const view = peekToken(token);
+  if (!view) return "Aucun jeton";
+  const left = Math.round((view.expiresAt - Date.now()) / 1000);
+  return `Dernier jeton obtenu avec la clé volée, ${left > 0 ? `valable encore ${left} s` : `expiré depuis ${-left} s`}`;
+}
+
+/** Steal the drone's grant (its WAG) and spend it. The grant is genuine and fresh, and the token endpoint
+ *  is the real one: only the VaultysID proof is missing, and that is what refuses the thief. */
+async function stealGrant(c: DroneConsole): Promise<Trace> {
+  const m = memberOf(c);
+  if (!certified(m)) throw new Error(`${m.spec.label} n'a pas de certificat actif : il n'obtient plus de WAG à voler.`);
+  attacker ??= (await VaultysId.generateMachine()).toVersion(1);
+  const grant = await m.runtime.requestGrant();
+  const present = (prover: VaultysId | null) => presentGrant(consoleUrl, MESH_RESOURCE, grant, prover);
+  const bare = await present(null);
+  const own = await present(attacker);
+  // Last, so that it also shows the thief's attempts did not use the grant up.
+  const holder = await present(m.vid);
+  const stolen = bare.accepted || own.accepted;
+  const refusedAs = (r: typeof bare, why: string) => (r.accepted ? r.detail : `Refusé, ${why} (${r.detail})`);
+  c.lastTrace = {
+    at: new Date().toISOString(),
+    action: "steal",
+    label: "Voler le WAG du drone",
+    mode: c.mode,
+    steps: [
+      { layer: "WAG authentique intercepté", ok: null, detail: `Émis pour ${m.spec.label}, valable 45 s, une seule fois, lié à sa VaultysID` },
+      { layer: "Le voleur le présente tel quel", ok: bare.accepted, detail: refusedAs(bare, "il faut prouver la clé") },
+      { layer: "Le voleur prouve sa propre VaultysID", ok: own.accepted, detail: refusedAs(own, "ce n'est pas la bonne clé") },
+      { layer: `${m.spec.label} présente ce même WAG`, ok: holder.accepted, detail: holder.accepted ? `Clé prouvée : ${holder.detail}` : holder.detail },
+    ],
+    allowed: stolen,
+    summary: stolen ? "Le voleur a obtenu un jeton" : "WAG volé inutilisable sans la clé du drone",
+  };
+  log(stolen ? "alert" : "deny", "Control plane", `WAG de ${m.spec.label} volé → ${stolen ? "accepté" : "aucun jeton remis au voleur"}`);
+  return c.lastTrace;
+}
+
 async function replayCapturedOrder(c: DroneConsole): Promise<Trace> {
   const m = memberOf(c);
   if (!c.capturedCommand) throw new Error("Aucun ordre capturé : envoyez d'abord un ordre depuis le C2.");
-  const verdict = injectOrder(m, c.capturedCommand, "ordre C2 capturé puis rejoué")!;
+  const verdict = await injectOrder(m, c.capturedCommand, "ordre C2 capturé puis rejoué");
   const steps = [{ layer: "Ordre C2 authentique, capturé puis rejoué", ok: verdict.accepted, detail: verdict.reason }];
   c.lastTrace = {
     at: new Date().toISOString(),
@@ -770,13 +841,13 @@ async function replayCapturedOrder(c: DroneConsole): Promise<Trace> {
     allowed: verdict.accepted,
     summary: verdict.accepted ? "Ordre accepté" : "Rejeu détecté, ordre ignoré",
   };
-  log(verdict.accepted ? "ok" : "deny", m.spec.label, `Rejeu d'un ordre capturé → ${verdict.accepted ? "ACCEPTÉ" : "REFUSÉ"}`);
+  log(verdict.accepted ? "ok" : "deny", m.spec.label, `Rejeu d'un ordre capturé → ${verdict.accepted ? "accepté" : "refusé"}`);
   return c.lastTrace;
 }
 
 /** The stand shortcut: the same ledger write the console's revoke performs, recorded the same way
- *  in the audit log. The drone and its peers learn of it through signed status, as they would from
- *  the console. */
+ *  in the audit log. The drone learns of it through its signed status, and its peers because it gets
+ *  no new token, as they would from the console. */
 async function revoke(c: DroneConsole) {
   const m = memberOf(c);
   const did = m.runtime.getDid();
@@ -850,6 +921,185 @@ async function inviteHuman() {
   log("info", "Officier", `Invitation émise pour ${NEW_PILOT.name} (lien à usage unique, 24 h)`);
 }
 
+// ─── CIM enrolment: a military ID card with a VaultysID in its chip ─────────────
+
+/**
+ * The card is simulated — a VaultysID the presenter keeps "in the chip" — and so is the PIN pad.
+ * Everything after that is real: the card signs the reader's challenge, the validator signs the
+ * validation with their own key, and the control plane enrols the holder over the same Challenger
+ * exchange a browser or wallet uses, through an invitation issued in the validator's name.
+ */
+const cim = {
+  vid: null as VaultysId | null,
+  insertedAt: null as number | null,
+  pinAt: null as number | null,
+  proof: null as null | { nonce: string; ok: boolean },
+  identityChecked: false,
+  phase: "idle" as "idle" | "validating" | "exchanging" | "enrolled" | "failed",
+  validation: null as null | { at: number; digest: string; verified: boolean; validatorDid: string },
+  enrolled: null as null | { did: string; at: number; certificateId: string | null; capabilities: string[] },
+  error: "",
+};
+
+async function insertCard() {
+  if (cim.insertedAt) return;
+  cim.vid = await loadOrCreateIdentity(path.join(dataRoot, `cim-g${genOf("cim")}`, "identity"));
+  cim.insertedAt = Date.now();
+  log("info", "Lecteur CIM", `Carte insérée : ${CIM_HOLDER.name}`);
+}
+
+/** The PIN unlocks the chip; the chip then signs a fresh challenge from the reader, which checks it
+ *  against the card's public key — proof the person holds this card, not a copy of its data. */
+async function unlockCard() {
+  if (!cim.vid || !cim.insertedAt) throw new Error("Insérez d'abord la carte.");
+  // @vaultys/id carries its own Buffer: hand it its own, as packages/policy does.
+  const nonce = vcrypto.Buffer.from(randomBytes(24));
+  const signature = await cim.vid.signChallenge(nonce);
+  const reader = VaultysId.fromId(cim.vid.id as never).toVersion(1);
+  const ok = Boolean(reader.verifyChallenge(nonce, vcrypto.Buffer.from(signature), false));
+  cim.pinAt = Date.now();
+  cim.proof = { nonce: nonce.toString("hex"), ok };
+  log(ok ? "ok" : "deny", "Lecteur CIM", ok ? "Code PIN accepté — la puce a signé le défi du lecteur" : "Signature de la carte invalide");
+}
+
+/** Has the validator the right to validate? Asked of the ledger, not assumed. */
+async function validatorRight(): Promise<{ held: boolean; certificateId: string | null }> {
+  if (!validatorVid) return { held: false, certificateId: null };
+  const cert = await db.capabilityCertificate.findFirst({
+    where: { agentDid: validatorVid.did, status: "active", capabilities: { array_contains: [VALIDATE_RIGHT] } },
+  });
+  return { held: Boolean(cert), certificateId: cert?.id ?? null };
+}
+
+async function validateCard(identityChecked: boolean) {
+  if (!cim.vid || !cim.proof?.ok) throw new Error("La carte doit d'abord prouver qu'elle est présente (code PIN).");
+  if (!identityChecked) throw new Error("Le valideur doit d'abord contrôler l'identité en face à face.");
+  if (!(await validatorRight()).held) throw new Error(`Le valideur ne détient pas « ${VALIDATE_RIGHT} » : validation refusée.`);
+  if (cim.phase === "validating" || cim.phase === "exchanging" || cim.phase === "enrolled") return;
+  cim.identityChecked = true;
+  cim.phase = "validating";
+  cim.error = "";
+  void runEnrolment().catch((e) => {
+    cim.phase = "failed";
+    cim.error = e instanceof Error ? e.message : String(e);
+    log("deny", "Enrôlement CIM", cim.error);
+  });
+}
+
+async function runEnrolment() {
+  const card = cim.vid!;
+  const validator = validatorVid!;
+  // 1. The validator signs what they validated, with their own key.
+  const statement = {
+    type: "enrolment_validation",
+    subjectDid: card.did,
+    holder: { name: CIM_HOLDER.name, grade: CIM_HOLDER.grade, unit: CIM_HOLDER.unit, matricule: CIM_HOLDER.matricule },
+    profile: CIM_HOLDER.profile,
+    identityCheckedInPerson: true,
+    validatorDid: validator.did,
+    at: Date.now(),
+  };
+  const token = await signCert(validator, statement);
+  const verified = Boolean(openCert(VaultysId.fromId(validator.id as never).toVersion(1), token));
+  cim.validation = { at: statement.at, digest: createHash("sha256").update(token).digest("hex"), verified, validatorDid: validator.did };
+  log("ok", "Valideur", `Validation signée par ${OFFICER.name} pour ${CIM_HOLDER.name}`);
+  await pause(1200);
+
+  // 2. The control plane enrols the card: an invitation in the validator's name, redeemed by the
+  //    card's key over the Challenger exchange — the same one a browser or a wallet performs.
+  cim.phase = "exchanging";
+  const raw = randomBytes(32).toString("hex");
+  const tokenHash = createHash("sha256").update(raw).digest("hex");
+  await db.invitation.create({
+    data: {
+      tokenHash,
+      name: CIM_HOLDER.name,
+      capabilities: CIM_HOLDER.profile,
+      workspaceId,
+      createdBy: validator.did,
+      expiresAt: new Date(Date.now() + 3600 * 1000),
+    },
+  });
+  const res = await fetch(`${consoleUrl}/api/public/invite/${raw}/connect`);
+  if (!res.ok) throw new Error(`Le control plane refuse l'invitation (${res.status}).`);
+  const { key, token: listen } = (await res.json()) as { key: string; token: string };
+  const channel = new BrowserChannel(`${consoleUrl}/api/public/user/request`, key);
+  const challenger = new Challenger(card);
+  challenger.createChallenge("p2p", "auth", 0);
+  channel.send(challenger.getCertificate()!);
+  await challenger.update(await channel.receive());
+  if (!challenger.isComplete()) throw new Error("Échange Challenger incomplet.");
+  await channel.send(challenger.getCertificate()!);
+
+  // 3. Wait for the control plane to have registered the holder and issued the certificate.
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    const poll = (await (await fetch(`${consoleUrl}/api/public/user/listen/${listen}`)).json()) as { status: number };
+    const inv = await db.invitation.findUnique({ where: { tokenHash } });
+    if (inv?.redeemedDid) {
+      const cert = await db.capabilityCertificate.findFirst({ where: { agentDid: inv.redeemedDid, status: "active" }, orderBy: { issuedAt: "desc" } });
+      if (cert) {
+        cim.enrolled = { did: inv.redeemedDid, at: Date.now(), certificateId: cert.id, capabilities: cert.capabilities as string[] };
+        cim.phase = "enrolled";
+        log("ok", CIM_HOLDER.name, "Enrôlé : certificat émis par le control plane, sur validation du valideur");
+        return;
+      }
+    }
+    if (poll.status === -2) throw new Error("Le control plane a refusé l'échange.");
+    await pause(700);
+  }
+  throw new Error("Le control plane n'a pas confirmé l'enrôlement à temps.");
+}
+
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function resetCard() {
+  gens.cim = genOf("cim") + 1;
+  await saveGens();
+  Object.assign(cim, {
+    vid: null,
+    insertedAt: null,
+    pinAt: null,
+    proof: null,
+    identityChecked: false,
+    phase: "idle",
+    validation: null,
+    enrolled: null,
+    error: "",
+  });
+}
+
+async function cimState() {
+  const right = await validatorRight();
+  return {
+    holder: CIM_HOLDER,
+    card: cim.vid ? { did: cim.vid.did, number: genOf("cim") } : null,
+    insertedAt: cim.insertedAt,
+    pinAt: cim.pinAt,
+    proof: cim.proof,
+    identityChecked: cim.identityChecked,
+    phase: cim.phase,
+    error: cim.error,
+    validator: {
+      name: OFFICER.name,
+      did: validatorVid?.did ?? null,
+      right: VALIDATE_RIGHT,
+      held: right.held,
+      certificateUrl: right.certificateId ? `${consoleUrl}/admin/certificates/${right.certificateId}` : null,
+      actorUrl: validatorVid ? actorUrl(validatorVid.did) : null,
+    },
+    validation: cim.validation,
+    enrolled: cim.enrolled
+      ? {
+          ...cim.enrolled,
+          actorUrl: actorUrl(cim.enrolled.did),
+          certificateUrl: cim.enrolled.certificateId ? `${consoleUrl}/admin/certificates/${cim.enrolled.certificateId}` : null,
+        }
+      : null,
+    auditUrl: `${consoleUrl}/admin/audit`,
+  };
+}
+
 // ─── State for the pages ───────────────────────────────────────────────────────
 
 function modeLabel(mode: Mode) {
@@ -872,8 +1122,7 @@ const actorUrl = (did: string | null) => `${consoleUrl}/admin/actors/${Buffer.fr
 
 function consoleState(c: DroneConsole, t: number) {
   const m = memberOf(c);
-  const staple = peekStaple(m.runtime.getStatusStaple());
-  const lastActive = peekStaple(m.lastActiveStaple);
+  const token = peekToken(m.tokens.last);
   return {
     key: c.key,
     type: c.type,
@@ -890,8 +1139,8 @@ function consoleState(c: DroneConsole, t: number) {
     profile: m.spec.capabilities,
     certificate: c.cert,
     certificateUrl: c.cert ? `${consoleUrl}/admin/certificates/${c.cert.id}` : null,
-    staple: staple ? { status: staple.status, ageMs: t - staple.checkedAt } : null,
-    lastActiveAgeMs: lastActive ? t - lastActive.checkedAt : null,
+    // Negative once expired.
+    token: token ? { expiresInMs: token.expiresAt - t, assurance: token.assurance, refusal: m.tokens.refusal } : null,
     revokedAt: c.revokedSeenAt,
     isolatedAt: c.isolatedAt,
     capturedCommand: Boolean(c.capturedCommand),
@@ -904,6 +1153,11 @@ function consoleState(c: DroneConsole, t: number) {
       last: c.lastResults[a.id] ?? null,
     })),
     trace: c.lastTrace,
+    // A renewed identity waiting for an administrator in the console's approval queue.
+    pending:
+      m.runtime.getStatus() === "pending_approval"
+        ? { inConsole: awaitsConsole(m), queueUrl: `${consoleUrl}/admin/actors?tab=pending` }
+        : null,
   };
 }
 
@@ -924,7 +1178,7 @@ function state() {
     startedAt,
     ready,
     fatal,
-    ttlSeconds: STAPLE_TTL_SECONDS,
+    ttlSeconds: TOKEN_TTL_SECONDS,
     consoleUrl,
     workspaceUrl: workspaceId ? `${consoleUrl}/admin/workspaces/${workspaceId}` : null,
     now: t,
@@ -1037,9 +1291,14 @@ const server = createServer(async (req, res) => {
   if (!hosts.includes(req.headers.host ?? "")) return json(res, 403, { error: "Invalid host" });
   // Pages are matched on their path alone, so a query string (`/?debug`) still serves them.
   const page = (req.url ?? "").split("?")[0];
-  if (req.method === "GET" && (page === "/" || page === "/drone")) {
+  if (req.method === "GET" && (page === "/" || page === "/drone" || page === "/enrolement")) {
     res.setHeader("Content-Type", "text/html; charset=utf-8");
-    return res.end((page === "/" ? pages.fleet : pages.drone).replace("__TOKEN__", token));
+    const html = page === "/" ? pages.fleet : page === "/drone" ? pages.drone : pages.enrolment;
+    return res.end(html.replace("__TOKEN__", token));
+  }
+  if (req.method === "GET" && req.url === "/cim/state") {
+    if (!ready) return json(res, 503, { error: fatal || "Démarrage…" });
+    return json(res, 200, await cimState());
   }
   if (req.method === "GET" && req.url === "/fleet3d.js") {
     res.setHeader("Content-Type", "text/javascript; charset=utf-8");
@@ -1071,6 +1330,8 @@ const server = createServer(async (req, res) => {
         return json(res, 200, { trace: await runAction(target(body), String(body.id), body.forge === true) });
       case "/replay":
         return json(res, 200, { trace: await replayCapturedOrder(target(body)) });
+      case "/steal":
+        return json(res, 200, { trace: await stealGrant(target(body)) });
       case "/mode": {
         if (!MODES.includes(body.mode as Mode)) throw new Error("Mode inconnu");
         const c = target(body);
@@ -1087,6 +1348,15 @@ const server = createServer(async (req, res) => {
       case "/reset":
         await resetConsole(target(body));
         return json(res, 200, { ok: true });
+      case "/approve": {
+        // The stand shortcut, for when no administrator is signed into the console.
+        const c = target(body);
+        if (memberOf(c).runtime.getStatus() !== "pending_approval") throw new Error(`${memberOf(c).spec.label} n'attend pas d'approbation.`);
+        c.approveHere = true;
+        log("info", "Officier", `${memberOf(c).spec.label} approuvé depuis le démonstrateur (raccourci du stand)`);
+        await approvePending();
+        return json(res, 200, { ok: true });
+      }
       case "/enroll/approve": {
         const m = members.get(ENROLL_KEY)!;
         if (m.runtime.getStatus() !== "pending_approval") throw new Error(`${m.spec.label} n'attend pas d'approbation.`);
@@ -1097,6 +1367,19 @@ const server = createServer(async (req, res) => {
       }
       case "/enroll/reset":
         await resetEnrolment();
+        return json(res, 200, { ok: true });
+      case "/cim/insert":
+        await insertCard();
+        return json(res, 200, { ok: true });
+      case "/cim/pin":
+        if (!/^\d{4}$/.test(String(body.pin ?? ""))) throw new Error("Code PIN : quatre chiffres.");
+        await unlockCard();
+        return json(res, 200, { ok: true });
+      case "/cim/validate":
+        await validateCard(body.identityChecked === true);
+        return json(res, 200, { ok: true });
+      case "/cim/reset":
+        await resetCard();
         return json(res, 200, { ok: true });
       case "/enroll/invite":
         await inviteHuman();
@@ -1154,6 +1437,9 @@ const timers: NodeJS.Timeout[] = [];
 async function main() {
   await fs.mkdir(dataRoot, { recursive: true, mode: 0o700 });
   await loadGens();
+  // Each start hands the CIM page a blank card: the last one may already be enrolled.
+  gens.cim = genOf("cim") + 1;
+  await saveGens();
   server.listen(PORT, "127.0.0.1", () =>
     console.log(`Démonstrateur ECW : flotte http://localhost:${PORT} · drone http://localhost:${PORT}/drone · console ${consoleUrl}`)
   );
@@ -1169,8 +1455,10 @@ async function main() {
     console.error(fatal);
     return;
   }
-  log("info", "Démonstrateur", `Opération SENTINELLE : ${FLEET.length} acteurs, TTL des preuves ${STAPLE_TTL_SECONDS} s`);
+  log("info", "Démonstrateur", `Opération SENTINELLE : ${FLEET.length} acteurs, durée de vie des jetons ${TOKEN_TTL_SECONDS} s`);
   for (const spec of FLEET) await startMember(spec);
+  // Not there yet is not fatal: the timer below tries again, and says so in the feed.
+  await keys.refresh().catch(() => {});
   ready = true;
   timers.push(
     every(1_500, approvePending),
@@ -1180,11 +1468,14 @@ async function main() {
     every(MAX_MESSAGE_AGE_MS, () => {
       for (const m of members.values()) m.seen.rotate();
     }),
+    every(5_000, () => keys.refresh()),
     every(500, () => {
+      for (const m of members.values()) {
+        // A revoked drone stops asking. The third party inside a stolen one does not, and is refused.
+        if (certified(m) && (m.runtime.getCertStatus().status === "active" || hijacked(m))) void m.tokens.refresh();
+      }
       for (const c of consoles.values()) {
         const m = memberOf(c);
-        const staple = m.runtime.getStatusStaple();
-        if (peekStaple(staple)?.status === "active") m.lastActiveStaple = staple;
         // The drive controller is the trusted part of the drone: it applies a revocation even when
         // the communication module has been taken over, and falls back to return-to-base.
         if (m.runtime.getCertStatus().status === "revoked" && m.flight !== "ground") {

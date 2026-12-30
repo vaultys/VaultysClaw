@@ -27,7 +27,7 @@ import {
   type ProxyRuleSet,
 } from "../packages/controlplane/lib/proxy-rules";
 
-/** Same deterministic throwaway key as generate-grant-fixture.ts. */
+/** Same deterministic throwaway key as the other generators. */
 const TEST_SECRET_SEED = Buffer.alloc(32, 0x2a);
 
 const OUT_PATH = fileURLToPath(new URL("./rules-fixture.json", import.meta.url));

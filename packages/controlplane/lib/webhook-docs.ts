@@ -10,12 +10,17 @@ import {
   actorPayload,
   actorDeletedPayload,
   harnessConfigPayload,
+  harnessCoverageDegradedPayload,
+  harnessToolDeniedPayload,
   certificatePayload,
   customCapabilityPayload,
   modelPayload,
   proxyConfigPayload,
   workspacePayload,
   killSwitchPayload,
+  externalAgentPayload,
+  tokenRefusedPayload,
+  trustedIssuerPayload,
 } from "./webhook-payloads";
 
 // ── Representative sample domain objects ────────────────────────────────────
@@ -88,6 +93,18 @@ const sampleCustomCapability = {
   createdAt: "2026-07-16T09:15:00.000Z",
 };
 
+const sampleTrustedIssuer = {
+  id: "iss_5e2d8c",
+  name: "Acme agents",
+  issuer: "https://agents.example.com",
+  tenantClaimName: "organization_id",
+  tenantClaimValue: "org_42",
+  defaultCapabilities: ["api_call"],
+  workspaceId: "ws_9f3a2b",
+  maxAgents: 100,
+  isActive: true,
+};
+
 // ── event type → example payload (mirrors the emission sites) ───────────────
 
 const EXAMPLE_PAYLOADS: Record<string, Record<string, unknown>> = {
@@ -116,6 +133,43 @@ const EXAMPLE_PAYLOADS: Record<string, Record<string, unknown>> = {
         { id: "no-docker", subject: "any", resources: ["exec://docker"], effect: "deny" },
       ],
     }
+  ),
+  "harness.tool_denied": harnessToolDeniedPayload(
+    { ...sampleActor, kind: "harness", name: "fx-macbook" },
+    {
+      eventId: "9f2c4e1a0b7d4c3e8a1f5b6c7d8e9f01",
+      occurredAt: new Date("2026-11-12T09:41:07.000Z"),
+      vendor: "cursor",
+      tool: "Read",
+      capability: "file_read",
+      resource: "file:///Users/fx/.aws/credentials",
+      reason: "refused: on the safety floor (/Users/fx/.aws)",
+      floorRefused: true,
+      ruleId: null,
+      certId: null,
+    },
+    0
+  ),
+  "harness.coverage_degraded": harnessCoverageDegradedPayload(
+    { ...sampleActor, kind: "harness", name: "fx-macbook" },
+    {
+      mode: "enforce",
+      scope: "machine",
+      tamperResistant: true,
+      vendors: [
+        { vendor: "claude-code", level: "enforcing", reasons: [] },
+        { vendor: "cursor", level: "ungoverned", reasons: ["the decision hook is not installed; tool calls are only watched"] },
+      ],
+    },
+    [
+      {
+        vendor: "cursor",
+        from: "partial",
+        to: "ungoverned",
+        reasons: ["the decision hook is not installed; tool calls are only watched"],
+      },
+    ],
+    []
   ),
   "proxy.config_updated": proxyConfigPayload(
     { ...sampleActor, kind: "proxy", name: "edge-proxy-paris" },
@@ -180,6 +234,22 @@ const EXAMPLE_PAYLOADS: Record<string, Record<string, unknown>> = {
     },
     { workspaceName: "Default" }
   ),
+
+  "issuer.trusted": trustedIssuerPayload(sampleTrustedIssuer),
+  "issuer.removed": trustedIssuerPayload(sampleTrustedIssuer),
+  "external_agent.admitted": externalAgentPayload(
+    { did: "urn:wag:Kx3v0vWc7p0bqk1o4iB1l9n6X8y2T5uZr3sQeHdMfGg", name: "Invoice assistant", kind: "external" },
+    sampleTrustedIssuer,
+    "agent_01hq8z",
+    ["api_call"]
+  ),
+  "external_agent.cap_reached": trustedIssuerPayload(sampleTrustedIssuer),
+  "token.refused": tokenRefusedPayload({
+    issuer: "https://agents.example.com",
+    subject: "agent_01hq8z",
+    resource: "https://api.example.com",
+    reason: "proof_required",
+  }),
 
   "workspace.created": workspacePayload({
     ...sampleWorkspace,

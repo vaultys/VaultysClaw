@@ -51,6 +51,7 @@ export async function createCapabilityAction(formData: FormData): Promise<void> 
     label,
     description,
     group,
+    requiresVerified: formData.get("requiresVerified") === "on",
     createdBy: admin.did,
   });
 
@@ -72,7 +73,7 @@ export async function createCapabilityAction(formData: FormData): Promise<void> 
 }
 
 /**
- * Update the presentation fields.
+ * Update the presentation fields and whether the capability is reserved for proven identities.
  *
  * `name` is deliberately not editable — renaming would silently change which grants resolve, so it
  * is expressed as delete-and-recreate, which correctly reads as (and is) a revoke.
@@ -89,9 +90,19 @@ export async function updateCapabilityAction(formData: FormData): Promise<void> 
   const before = await CustomCapabilityDAO.findById(id);
   if (!before) throw new Error("Capability not found");
 
-  const updated = await CustomCapabilityDAO.update(id, { label, description, group });
+  const updated = await CustomCapabilityDAO.update(id, {
+    label,
+    description,
+    group,
+    requiresVerified: formData.get("requiresVerified") === "on",
+  });
 
-  const changes: FieldChange[] = diffFields(before, updated, ["label", "description", "group"]);
+  const changes: FieldChange[] = diffFields(before, updated, [
+    "label",
+    "description",
+    "group",
+    "requiresVerified",
+  ]);
   await recordEvent({
     eventType: "capability.updated",
     payload: {

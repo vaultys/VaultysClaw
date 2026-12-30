@@ -51,8 +51,7 @@ type Config struct {
 	// certificate.
 	Rules *rules.Set
 	// Certs are the certificates held by this interception point, already
-	// signature-verified, with the status the control plane most recently
-	// asserted. See internal/grant on why status is asserted rather than signed.
+	// verified. Empty when it has no right.
 	Certs []authz.Certificate
 	// MaxStatusAge bounds how long the asserted certificate status may back a
 	// decision (§7.1 / §8.2).
@@ -71,7 +70,8 @@ type Config struct {
 	// "Unbounded" therefore has to be spelled out as a negative value, so it can
 	// never be arrived at by omission.
 	MaxStatusAge time.Duration
-	// SyncedAt is when Certs' status was last confirmed by the control plane.
+	// SyncedAt is when the control plane last said Certs hold: the grant's own
+	// sealed time.
 	SyncedAt time.Time
 	// FailClosed is what to do once StaleAfter has elapsed: true denies governed
 	// requests until the next sync, false continues on the stale set.

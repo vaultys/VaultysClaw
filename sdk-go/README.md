@@ -17,7 +17,9 @@ go get github.com/vaultys/VaultysClaw/sdk-go
 | `vconn` | The connection: register → handshake → approval → certificate, with reconnect and capability persistence |
 | `identity` | Load or create a VaultysId from a secret file |
 | `authz` | `Resolve(action, certs, now)` — the permission decision, mirroring `@vaultysclaw/trust` |
-| `grant` | Offline verification of packcert capability grants against a pinned anchor |
+| `grant` | The pinned control-plane anchor, the signed envelope, and certificate statuses |
+| `wag` | Offline verification of the control plane's access tokens and of host grants (`VerifyHostGrant`), plus VaultysID and DPoP proofs, mirroring `@vaultysclaw/wag` |
+| `tokens` | Tokens for calling services (`Source`), and middleware to protect one (`Guard`): see [Service tokens](../docs-site/docs/guides/service-tokens.md) |
 | `rules` | Signed rule sets, for interception-point integrations |
 
 ## Minimal Actor

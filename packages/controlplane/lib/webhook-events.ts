@@ -18,6 +18,7 @@ const EMITTED_GROUPS = new Set([
   "Models",
   "Capabilities",
   "Kill Switch",
+  "Tokens",
 ]);
 
 export const CONTROLPLANE_WEBHOOK_EVENTS: WebhookEventDef[] = WEBHOOK_EVENTS.filter((e) =>

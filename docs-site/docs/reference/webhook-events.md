@@ -80,10 +80,25 @@ secret.
 |---|---|
 | `proxy.config_updated` | An interception point's configuration or rule set changes |
 | `harness.config_updated` | A [harness supervisor's](/docs/architecture/agent-kinds#harness--supervised-coding-harness) mode, confinement setting, or resource rules change |
+| `harness.tool_denied` | A [vaultysclaw-hooks](/docs/guides/harness-hooks) host refused a tool call in enforce mode |
+| `harness.coverage_degraded` | A vaultysclaw-hooks host became less governed: a harness dropped a coverage level, enforce mode was switched off, or the hooks left machine scope |
 
-Both carry the *shape* of the change — mode, rule counts, freshness bound — and
-never the rule set itself. The two kinds are siblings by design, so their payloads
-are too.
+The two `config_updated` events carry the *shape* of the change — mode, rule
+counts, freshness bound — and never the rule set itself. The two kinds are
+siblings by design, so their payloads are too.
+
+The two host-raised events are **reported by the host**, about itself:
+
+- **`harness.tool_denied`** names the harness, tool, capability and resource, the
+  reason, and what refused it (`safety_floor`, `rule` or `certificate`). Never the
+  tool's arguments, a prompt or file contents. It fires only for a refusal stored
+  for the first time — a report re-sent after a dropped connection raises nothing
+  twice — and observe-mode "would refuse" records never raise it. At most 20
+  fire per report; `moreInBatch` on the last counts the rest, so an agent
+  retrying in a loop cannot flood a channel.
+- **`harness.coverage_degraded`** lists each harness that got worse (`from`, `to`,
+  and why) and any host-wide change. A harness that is ungoverned in a host's
+  very first report counts; one that was uninstalled does not.
 
 ## Kill switches
 

@@ -291,17 +291,24 @@ helper as an implicit shortcut here. Test the operation boundaries in `guided-ch
 
 `pnpm demo:ecw` runs `src/ecw/main.ts` at localhost:3012 against the isolated simulator — a fleet
 view (`/`) and a drone console (`/drone`). See [ECW_DEMO.md](ECW_DEMO.md) for the talk track and the
-security model it states. Unlike the guided presenter it approves its own `ecw-` registrations and
-offers a stand shortcut for revocation (a ledger write + audit entry); console revocation is
-observed the same way.
+security model it states. Unlike the guided presenter it approves its own `ecw-` registrations on
+arrival — except a console drone's **renewed** identity (generation > 1, after "Réinitialiser"),
+which stays pending for an administrator to approve in the console (`awaitsConsole`; the only
+write is its `targetWorkspaceId`, which grants nothing). `/approve` is the stand shortcut for when no
+admin is signed in, and the film's setup uses it. It also offers a stand shortcut for revocation (a
+ledger write + audit entry); console revocation is observed the same way.
 
 - **Peers decide, the presenter never does.** `mesh.ts` is the whole fleet protocol: a message is
-  signed with the sender's own key and carries its latest control-plane-signed staple
-  (`ActorRuntime.getStatusStaple`), and the recipient verifies it against the control plane key
-  from *its own* handshake (`controlPlaneIdentity`). `ecw-mesh.test.ts` pins every refusal.
-- **The compromised drone replays its last active staple**, which is why isolation lands at most
-  one staple TTL (6 s, the workspace setting) after revocation and not instantly. Shortening the
-  TTL shortens that window; showing it is the point of the countdown on the drone page.
+  signed with the sender's own key and carries its access token, bound to that key (`cnf.vid`). The
+  recipient checks both offline, with the token keys `TokenKeys` (`src/tokens.ts`) read ahead of time —
+  used only if the control plane publishing them is the one from the recipient's *own* handshake.
+  `ecw-mesh.test.ts` pins every refusal. Verification is async: keep the replay check and the `seen.add`
+  with nothing awaited between them.
+- **The compromised drone attaches its last token and keeps asking for another**, which is refused. So
+  isolation lands at most one token life (6 s, the workspace's `certStapleTtlSeconds`) after revocation
+  and not instantly. Shortening it shortens that window; showing it is the point of the countdown.
+- **"Voler le WAG" (`/steal`) uses the real token endpoint** (`presentGrant`): the drone's genuine grant,
+  presented bare and then with the thief's own VaultysID, is refused; the drone then spends the same one.
 - **The fleet view is three.js (`fleet3d.js`), served from `node_modules` by the presenter**
   (`/vendor/three/…`, limited to `build/` and `examples/jsm/`): the page's CSP allows no CDN, and a
   stand cannot count on the venue's network. It only listens to the `fleet-state` event the page
@@ -320,6 +327,13 @@ observed the same way.
   (`orderRequirements`: `fleet:command` for anything, `fleet:command.flight` for take-off, patrol
   and landing only), then the drone must hold the right to *do* it. The required right is read from
   the order's own payload, which is safe because the signature over it is checked first.
+- **`/enrolement` is the CIM onboarding page** (`enrolment.html`, `/cim/*` routes). The card is a
+  real VaultysID (`.simdata/ecw/cim-g<gen>/`, a new generation per start and per "Nouvelle carte");
+  the validator (the `officier` human, Cne Bernard) must hold `VALIDATE_RIGHT`
+  (`mission:enrol.validate`, granted as a standing grant), signs a validation statement checked
+  with `openCert`, then an Invitation `createdBy` the validator is redeemed by the card over
+  `@vaultys/channel-browser` — the same path as the pilot's tablet. Only the card, the reader and
+  the PIN are simulated; nothing writes a certificate by hand.
 - **The field pilot is a human Actor who does not connect.** Humans onboard through login, never the
   WS handshake, so the person is written into the ledger like the simulator's population
   (`upsertPeople`, `@sim.invalid`), and the radio is spoken by the `pilote` terminal — a `device`
@@ -339,3 +353,40 @@ observed the same way.
 - **Two kinds of compromise are modelled, deliberately different.** The radio attacker cannot sign
   as the C2, so orders die at the first check. The compromised drone holds its own key, so the fleet
   believes it within its rights until revocation — the demo shows that instead of hiding it.
+
+## Bank demonstrator
+
+`pnpm demo:bank` runs `src/bank/main.ts` at localhost:3014 against the isolated simulator — a flow
+view (`/`) and a seven-scene presenter console (`/console`). See [BANK_DEMO.md](BANK_DEMO.md) for the
+French talk track (innovation/IT audience; the e-mail prompt injection is the climax). It follows
+the ECW demonstrator's model — `bank-` registrations approved on arrival via `approvePending`, a
+stand-shortcut revocation, the same `mesh.ts` signing/verification — with these differences:
+
+- **The scenario is data** (`scenario.ts`): the custom-capability registry, the members, the
+  e-mails, the injection plan, the shadow-AI discovery. Amount and beneficiary rules are expressed
+  as *separate capabilities* (`paiement:preparer.gros`, `paiement:beneficiaire.nouveau`) chosen by
+  `submissionRequirements`, so the gateway's decision is still a plain capability check on a
+  verified token.
+- **The LLM obeys on purpose.** The injection scene replays `INJECTION_PLAN` as the hijacked agent's
+  intent; every step is then a real signed message or a real local certificate check. A demo where
+  the model resisted would be demonstrating the model.
+- **The kill switch is armed in the console only.** The presenter just polls `KillSwitch` rows
+  (`/ks/test` runs one Paiements and one Risques exchange). Writing the row from here would skip the
+  console's push (`notifyKillSwitchArmed`), so suspension would land on the next status refresh
+  instead — a different demo.
+- **Claude Code is a `harness` member started on demand** (`onDemand`), not approved until
+  "Mettre sous contrôle". Its decisions are capability checks plus the `sdk-go/toolgate` floor
+  mirrored in `FLOOR`/`onFloor`, because an approval cannot set a per-path scope today; the console
+  says so. Its `hook_audit` / `hook_coverage` and the sensor's `sensor_telemetry` go over the real
+  WS protocol (the SDK's message-type union does not list the hook types yet, hence the `as never`).
+- **Every runtime has an `error` listener** that logs and `dropConnection()`s. Without it, a
+  `cert_challenge` racing an approval's reconnect (seen on the harness after a restart) emitted an
+  unhandled `error` and killed the whole stand.
+- **The shadow-AI counters stay honest**: governing Claude Code is "1/3 sous contrôle", not "0
+  secrets" — the discovered secrets live outside the toolgate floor, and Codex and the MCP server
+  remain ungoverned.
+- **Scene 7's agent is the one client that is not an `ActorRuntime`.** It belongs to a simulated platform
+  (a `TrustedIssuer` with static keys, renewed by `startAuditor`), signs WAGs without a VaultysID, and
+  calls `/api/*` on the presenter, which `TokenGuard` protects like any real service. Every `paiement:*`
+  entry is `requiresVerified`, so the control plane leaves it out of this agent's token even when a
+  certificate grants it — that refusal is the scene. `/api/*` is routed before the demo-token check.

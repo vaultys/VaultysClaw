@@ -239,3 +239,10 @@ reading before you rely on it:
 And unlike a proxy in a rack, this one usually runs on **someone's laptop**. A
 rule written here can stop a developer working, which is a governance property
 rather than a footnote.
+
+:::tip On Linux, Windows, or more than one harness
+The supervisor's OS confinement is macOS-only and it wraps one harness at a time.
+[vaultysclaw-hooks](/docs/guides/harness-hooks) installs into the hook systems of
+six harnesses on any OS, with the same decision engine and the same signed grants
+and rule sets — trading the kernel boundary for portability and breadth.
+:::

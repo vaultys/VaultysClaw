@@ -51,7 +51,9 @@ While a switch is armed and covers an Actor:
    therefore cannot query anything further until you disarm.
 3. **Already-connected covered Actors are pushed a `kill_switch` message** and
    then disconnected, so they stop authorising immediately rather than waiting for
-   a refresh.
+   a refresh. Interception proxies and coding-harness hosts, which decide offline, first
+   receive a grant without any right. One that is offline at that moment keeps its last
+   grant, for as long as its *max status age* allows.
 4. **New certificates cannot be issued** to a covered Actor — an issuance attempt
    is refused rather than minting a ledger row that authorises nothing.
 

@@ -131,6 +131,12 @@ Use `await actor.can(capability, resource?)` before doing work. Use
 delivers a new certificate, revokes one, or changes the custom capability
 registry in a way that affects the local grant set.
 
+## Tokens
+
+`new TokenSource(actor).fetch(url, init, { resource })` calls a service with a short-lived access token,
+renewed on its own. `TokenGuard`, from `@vaultysclaw/sdk/protect`, protects the service. See
+[Service tokens](../../docs-site/docs/guides/service-tokens.md).
+
 ## Known limitations
 
 - **Not published to npm** — workspace-only for now.

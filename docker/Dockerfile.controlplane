@@ -31,6 +31,7 @@ COPY packages/sdk/package.json                 packages/sdk/
 COPY packages/shared/package.json              packages/shared/
 COPY packages/simulator/package.json           packages/simulator/
 COPY packages/trust/package.json               packages/trust/
+COPY packages/wag/package.json                 packages/wag/
 COPY packages/webhook-dispatcher/package.json  packages/webhook-dispatcher/
 
 # The Prisma schema must be in place before install: the package's `postinstall` runs
@@ -44,6 +45,7 @@ RUN pnpm install --frozen-lockfile \
                  --filter @vaultysclaw/policy \
                  --filter @vaultysclaw/shared \
                  --filter @vaultysclaw/trust \
+                 --filter @vaultysclaw/wag \
                  --filter @vaultysclaw/controlplane
 
 # Source. scripts/ carries fix-esm-extensions, which every workspace package's build calls.
@@ -51,13 +53,15 @@ COPY scripts/               scripts/
 COPY packages/policy/       packages/policy/
 COPY packages/shared/       packages/shared/
 COPY packages/trust/        packages/trust/
+COPY packages/wag/          packages/wag/
 COPY packages/controlplane/ packages/controlplane/
 
-# Build the workspace dependencies the control plane imports from `dist` (policy before trust,
-# which depends on it) — .dockerignore excludes dist, so none of it comes from the host.
+# Build the workspace dependencies the control plane imports from `dist` (policy before trust
+# before wag, each depending on the previous) — .dockerignore excludes dist, so none of it comes from the host.
 RUN pnpm --filter @vaultysclaw/policy build \
  && pnpm --filter @vaultysclaw/shared build \
- && pnpm --filter @vaultysclaw/trust build
+ && pnpm --filter @vaultysclaw/trust build \
+ && pnpm --filter @vaultysclaw/wag build
 
 WORKDIR /app/packages/controlplane
 

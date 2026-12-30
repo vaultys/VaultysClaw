@@ -118,6 +118,8 @@ services:
       # Browser-facing base URL; also what adminUrl deep links are built from (APP_URL wins).
       NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:3000}
       APP_URL: ${APP_URL:-}
+      # Lets a local stack on http://localhost issue tokens. Never needed behind https.
+      WAG_ALLOW_LOOPBACK_HTTP: ${WAG_ALLOW_LOOPBACK_HTTP:-}
       # server.ts reads these two — not PORT/WS_PORT.
       CONTROLPLANE_PORT: "3000"
       CONTROLPLANE_WS_PORT: "8080"

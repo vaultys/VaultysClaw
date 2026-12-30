@@ -10,7 +10,7 @@ trust/cert-ledger spec (`CapabilityCertificate`, `packages/trust`, the status-ch
 doc is everything around it: what product surface exists, how agent kinds plug in, and how
 notifications/webhooks are unified. Read that doc first; this one assumes it.
 
-**Supersedes:** `docs/ARCHITECTURE.md`, `docs/SECURITY.md`, `ZERO_TRUST_COMPLIANCE.md` where they
+**Supersedes:** `docs/archive/ARCHITECTURE.md`, `docs/archive/SECURITY.md`, `docs/archive/ZERO_TRUST_COMPLIANCE.md` where they
 describe product surface (workflows, channels, notifications) that this doc removes. Their
 description of the VaultysId identity/crypto model remains accurate and is not repeated here.
 

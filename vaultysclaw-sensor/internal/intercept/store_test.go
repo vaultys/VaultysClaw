@@ -16,6 +16,8 @@ import (
 	"github.com/vaultys/VaultysClaw/sdk-go/authz"
 	"github.com/vaultys/VaultysClaw/sdk-go/grant"
 	"github.com/vaultys/VaultysClaw/sdk-go/rules"
+	"github.com/vaultys/VaultysClaw/sdk-go/wag"
+	"github.com/vaultys/VaultysClaw/sdk-go/wag/wagtest"
 )
 
 func packToken(t *testing.T, vid *vaultysid.VaultysID, payload any) string {
@@ -35,18 +37,11 @@ func packToken(t *testing.T, vid *vaultysid.VaultysID, payload any) string {
 
 func grantToken(t *testing.T, vid *vaultysid.VaultysID, caps []string, domains []string) string {
 	t.Helper()
-	var limits *grant.WireLimits
+	cert := wagtest.Certificate{"cert_id": "cert-store", "capabilities": caps}
 	if domains != nil {
-		limits = &grant.WireLimits{AllowedDomains: domains}
+		cert["resource_limits"] = map[string]any{"allowedDomains": domains}
 	}
-	return packToken(t, vid, grant.Body{
-		Type:                "capability_grant",
-		CertID:              "cert-store",
-		AgentDID:            "did:vaultys:proxy",
-		GrantedCapabilities: caps,
-		ResourceLimits:      limits,
-		IssuedAt:            time.Now().UnixMilli(),
-	})
+	return wagtest.HostGrant(t, vid, "did:vaultys:proxy", time.Now(), cert)
 }
 
 type storeFixture struct {
@@ -141,6 +136,39 @@ func TestStoreRefusesToStartWithNoGrant(t *testing.T) {
 	_, err := NewStore(f.opts(false))
 	if !errors.Is(err, ErrNoGrant) {
 		t.Fatalf("err = %v, want ErrNoGrant", err)
+	}
+}
+
+// A connected host upgraded from the previous format must start, with no right,
+// so that it can receive its new grant. An offline one must be told.
+func TestAGrantOfThePreviousFormat(t *testing.T) {
+	f := newStoreFixture(t)
+	f.write(t, f.grantPath, packToken(t, f.server, map[string]any{"type": "capability_grant", "certId": "old"}))
+
+	if _, err := NewStore(f.opts(false)); !errors.Is(err, wag.ErrOldGrant) {
+		t.Fatalf("offline: err = %v, want ErrOldGrant", err)
+	}
+	connected := f.opts(false)
+	connected.AllowUnprovisioned = true
+	s, err := NewStore(connected)
+	if err != nil || s.Provisioned() {
+		t.Fatalf("connected: provisioned=%v err=%v", s != nil && s.Provisioned(), err)
+	}
+}
+
+func TestAnEmptyGrantWithdrawsEveryRight(t *testing.T) {
+	f := newStoreFixture(t)
+	f.write(t, f.grantPath, grantToken(t, f.server, []string{"internet_access"}, nil))
+	s, err := NewStore(f.opts(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write(t, f.grantPath, wagtest.HostGrant(t, f.server, "did:vaultys:proxy", time.Now()))
+	if err := s.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if out := Decide(s.ConfigFor(-1, true)(), rules.Destination{Host: "anywhere.example", Port: 443}, nil, time.Now()); out.Allowed || s.Provisioned() {
+		t.Fatal("a revoked host still authorizes")
 	}
 }
 

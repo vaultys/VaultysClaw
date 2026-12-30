@@ -1,7 +1,7 @@
 # WAG Tokens with a VaultysID Proof — Design
 
 **Status:** the token library (`packages/wag`, `sdk-go/wag`), the control plane (`lib/oauth/`), token
-exchange, both SDKs and the demonstrators are implemented; the sensor and the hooks are not migrated. Pinned to
+exchange, both SDKs, the demonstrators, the sensor and the hooks all use it. Pinned to
 [`draft-carleton-workload-authz-grant-02`](https://www.ietf.org/archive/id/draft-carleton-workload-authz-grant-02.txt)
 (2 November 2026), an individual Internet-Draft that may change or be withdrawn.
 
@@ -238,6 +238,35 @@ The demonstrators keep 6 seconds.
 A human's authenticated session requests an access token directly: same format, `assurance:
 "verified"`, no WAG (`POST /oauth/session`). Humans remain exempt from kill switches.
 
+### 6.4 Hosts that enforce for themselves
+
+The interception proxy, the harness supervisor and `vaultysclaw-hooks` call no service: they decide on
+their own machine, often offline. They receive a **host grant** in `actor_config.grantToken`:
+
+```
+<access token>~<seal>
+```
+
+The token is the one of §6 with `iss` the control plane's DID, and `sub` and `aud` both the host's DID. The seal is
+`signCert(controlPlaneVid, { type: "host_grant", v: 1, sub, tokenHash, keys, issuedAt })`, where `keys` is
+the JWK Set the token verifies against and `issuedAt` is in milliseconds.
+
+- **The seal replaces a key set the host has no trusted way to fetch.** Its only anchor is the pinned
+  VaultysID. The seal covers the exact token, so a leaked ES256 key gives a host no right.
+- **It carries the newest effective certificate only.** Issuing a narrower certificate narrows the host,
+  as before. If the newest has nothing left, neither has the host.
+- **It may be empty**, unlike an access token. That is how a revocation or a kill switch lands at once.
+- **`issuedAt` is the freshness** that `maxStatusAgeSeconds` is measured against, and orders two pushes: an
+  older one never replaces a newer one.
+- **The host renews it** with `actor_config_request`, every third of `maxStatusAgeSeconds`, between 15 s and
+  5 min.
+- **It expires after a year.** That is not the revocation bound. With the default `maxStatusAgeSeconds` of
+  `-1`, a host cut off from the control plane keeps its last rights for that year, less if its certificate
+  expires first. Set a positive value to shorten it.
+
+A proxy with no control-plane connection reads the grant from a file. Copy it from the Actor's page
+(*Provision by file*) after every change, a revocation included.
+
 ## 7. Accepting other platforms
 
 ### 7.1 Trusted issuers
@@ -340,6 +369,7 @@ key and what it may do; its certificates list the tokens made from them.
 | `packages/wag` (new, pure) | WAG and access-token sign and verify, `cnf.vid`, proof statement, DPoP, ledger adapter. Depends on `jose`, `@vaultys/id`, `policy`, `trust` |
 | `sdk-go/wag` (new) | verify access tokens and proofs, sign proofs. ES256 only, standard library crypto. Issuing tokens and verifying WAGs stay in TypeScript |
 | `packages/controlplane/lib/oauth/` | issuer, AS, key rotation, key fetching, admission |
+| `packages/controlplane/lib/actor-config.ts` | host grants (§6.4); `sdk-go/wag/host.go` reads them |
 | `packages/sdk` | `TokenSource`, and `TokenGuard` under `@vaultysclaw/sdk/protect` |
 | `sdk-go/tokens` | the same in Go: `Source`, `Workload`, `Guard` |
 
@@ -364,7 +394,8 @@ proof verified by TypeScript. Negative cases:
 - proof for another WAG, another challenge or another audience;
 - version 0 id hashed instead of version 1;
 - a scoped capability appearing in `scope`;
-- an Ed25519 and a hybrid post-quantum holder.
+- an Ed25519 and a hybrid post-quantum holder;
+- a host grant altered, sealed by another control plane, or carrying the seal of another token.
 
 Both sides must return the same error code, not merely refuse. Checks that only the authorization server
 makes (WAGs, proofs) are covered in `packages/wag/__tests__`, since Go does not implement them. Refusing
@@ -386,7 +417,8 @@ An equivalence suite runs `permission-vectors.json` through *ledger → token �
 | Stolen access token | Useless without the bound key; usable only if issued as plain bearer |
 | Stolen VaultysID key | Works within that Actor's rights until revoked, plus one token lifetime |
 | Forged token | Refused: not signed by the pinned key |
-| Issuer key leaked | Attacker can mint **access tokens** for anyone. Rotate and re-pin. Same severity as losing the control plane's VaultysID today |
+| Issuer key leaked | Attacker can mint **access tokens** for anyone, but no host grant (§6.4). Rotate and re-pin |
+| Old host grant replayed | Refused by a host holding a newer one |
 | Compromised external platform | Can name any agent it likes, within its default profile and cap |
 | Stolen or misused workload token | Works as that Actor until it expires, `vouched` only. Removing the mapping stops it |
 | Workload name taken over (a GitHub repository renamed, then recreated by someone else) | **Works** if the mapped subject has only names. Include `repository_id` |
@@ -406,9 +438,23 @@ An equivalence suite runs `permission-vectors.json` through *ledger → token �
 | `status` | gone: a revoked Actor gets no new token |
 | `capability` | `resolvePermission` over the token's grants |
 
-3. The sensor and `vaultysclaw-hooks` read both formats, then `grantToken` carries the new one.
-4. `packcert` grants stop being issued, then being read. Rule sets and `kindConfig` keep the
-   envelope: they are configuration.
+3. `actor_config.grantToken` carries a host grant (done). The sensor and `vaultysclaw-hooks` no longer read
+   the signed certificate it used to be, nor `status.token`.
+4. Rule sets, `kindConfig` and certificate statuses keep their signed envelope. So does the ledger:
+   `certFormat` still says how a certificate was signed, but no host reads one.
+
+**Upgrade the control plane first, then the hosts.**
+
+- An old host refuses every push and keeps its last policy until it is upgraded. Old hooks still learn of a
+  revocation, through their status check; an old supervisor does not, as before.
+- An upgraded host cannot use the file it finds. The supervisor starts without rights and the hooks refuse in
+  enforce mode, until the first connection replaces it, normally within seconds.
+- An offline proxy needs its new grant file before it is upgraded, or it does not start.
+- An upgraded host facing an old control plane gets no usable grant, and its log says so.
+
+Two behaviours change. Approving a registration is now enough, without issuing a second certificate. And
+since certificates born of an approval now count, revoking the newest one leaves the approval's in force:
+revoke both to cut a host off.
 
 ## 13. Decisions
 
@@ -417,6 +463,7 @@ An equivalence suite runs `permission-vectors.json` through *ledger → token �
 | New external agents are admitted automatically | The draft requires it; profile, cap and ledger row bound it |
 | `cnf.vid` without a proof is refused, never downgraded | Otherwise the proof is optional for an attacker |
 | No holder-side delegation | Accepted in `ARCHITECTURE_V2.md` §4.4; Biscuit is dropped with it |
+| One string, `token~seal`, for hosts | It fits the existing field and file, and needs no key set to distribute |
 | An agent keeps the same `sub` (its DID) at every service | Every service can verify the VaultysID. Accepted cost: services that compare notes can link one agent's activity |
 | Signed with ES256 | Interoperability. The token is not post-quantum; a hybrid VaultysID protects the proof only |
 

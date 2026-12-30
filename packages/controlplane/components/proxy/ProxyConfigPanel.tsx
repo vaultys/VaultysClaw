@@ -1,7 +1,9 @@
 import { AlertTriangle, Info, ShieldBan, Trash2 } from "lucide-react";
+import Link from "next/link";
 import type { Actor } from "@prisma/client";
+import CopyableBlock from "@/components/CopyableBlock";
 import { Badge } from "@/components/ui/Badge";
-import { buildActorConfig } from "@/lib/actor-config";
+import { buildActorConfig, type ActorConfigResult } from "@/lib/actor-config";
 import { parseProxyKindConfig } from "@/lib/proxy-kind";
 import { getWSServerInstance } from "@/lib/ws-server";
 import {
@@ -33,7 +35,7 @@ import { ProxyActionForm } from "./ProxyForms";
  *     agents behind one proxy are indistinguishable to the decision. Presenting
  *     it as if it governed a single agent is the exact quiet overclaim that makes
  *     a governance product untrustworthy.
- *  2. Whether it holds a verifiable (packcert) certificate at all.
+ *  2. Whether it holds any right at all.
  *  3. Whether a change has actually reached it, or is waiting for a reconnect.
  */
 export default async function ProxyConfigPanel({ actor }: { actor: Actor }) {
@@ -54,9 +56,10 @@ export default async function ProxyConfigPanel({ actor }: { actor: Actor }) {
   // on — not a second, drifting approximation, and not the same problem stated
   // twice in different words.
   let warnings: string[] = [];
+  let built: ActorConfigResult | null = null;
   if (!parseError) {
     try {
-      const built = await buildActorConfig(actor.did);
+      built = await buildActorConfig(actor.did);
       warnings = built?.warnings ?? [];
     } catch (err) {
       warnings = [err instanceof Error ? err.message : String(err)];
@@ -300,6 +303,31 @@ export default async function ProxyConfigPanel({ actor }: { actor: Actor }) {
             </div>
           </ProxyActionForm>
         </>
+      )}
+
+      {built?.payload.grantToken && (
+        <details className="border-t border-neutral-200/60 pt-3 text-sm">
+          <summary className="cursor-pointer font-medium text-foreground">Provision by file</summary>
+          <div className="mt-2 space-y-3">
+            <p className="text-xs leading-5 text-foreground-500">
+              A proxy without a connection to this control plane reads these from the files named in its
+              configuration. A copied grant is not renewed: copy it again after a change, a revocation
+              included. It expires after a year.
+            </p>
+            {built.certId && (
+              <p className="text-xs text-foreground-500">
+                Enforces{" "}
+                <Link href={`/admin/certificates/${encodeURIComponent(built.certId)}`} className="font-mono text-primary-600 hover:underline">
+                  {built.certId}
+                </Link>
+              </p>
+            )}
+            <CopyableBlock label="Grant (grantPath)" filename="grant.token" value={built.payload.grantToken} />
+            {built.payload.ruleSetToken && (
+              <CopyableBlock label="Rule set (ruleSetPath)" filename="rules.token" value={built.payload.ruleSetToken} />
+            )}
+          </div>
+        </details>
       )}
     </section>
   );

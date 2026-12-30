@@ -7,10 +7,9 @@ action") with a concrete protocol. Complements
 the Foundation → Enterprise gaps that document identifies under "Identity & Authentication" and
 "Access Control."
 
-**Planned replacement of the grant formats:** [`WAG_TOKENS.md`](WAG_TOKENS.md) replaces what an Actor
-presents to others with standard OAuth access tokens, obtained with a Workload Authorization Grant
-and a VaultysID proof, and later retires the `packcert` grant format of §3.2–§3.3. The ledger, status
-protocol and trust policy described here stay.
+**What travels is now a token:** [`WAG_TOKENS.md`](WAG_TOKENS.md) replaced what an Actor presents to
+others, and what an enforcing host reads, with OAuth access tokens. The certificates of §3.2–§3.3 remain
+the ledger's record. The status protocol and trust policy described here stay.
 
 ## 1. Core principle
 

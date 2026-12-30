@@ -17,7 +17,10 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Challenger, VaultysId, crypto as vaultysCrypto } from "@vaultys/id";
 import {
+  HOST_CLOCK_TOLERANCE,
+  HOST_GRANT_LIFETIME,
   issueAccessToken,
+  issueHostGrant,
   importSigningKey,
   selectGrants,
   signDpopProof,
@@ -27,6 +30,7 @@ import {
   type DpopKey,
 } from "../packages/wag/src/index";
 import { signJwt } from "../packages/wag/src/keys";
+import { signCert } from "../packages/policy/src/index";
 
 const Buf = vaultysCrypto.Buffer;
 // @vaultys/id's Buffer is a browser polyfill without base64url: Node's is used for JWS parts.
@@ -169,6 +173,57 @@ async function main() {
     { name: "an access token is not a proof", proof: full.token, expect: "wrong_type" },
   ];
 
+  // ── Host grants: a token the holder enforces on itself, sealed by the control plane ──
+  const hostCertificates: Parameters<typeof issueHostGrant>[0]["certificates"] = [
+    {
+      id: "cert-host", agentDid: holder.did, capabilities: ["internet_access", "api_call"], status: "active",
+      issuedAt: 1_700_000_000_123, expiresAt: null,
+      scope: { resourcePattern: "mcp://github/*" },
+      resourceLimits: { allowedDomains: ["api.example.com"], srt: { filesystem: { denyRead: ["~/.ssh"] } } },
+    },
+  ];
+  const host = (certificates = hostCertificates, now = NOW + 123) =>
+    issueHostGrant({
+      controlPlane: server, subject: holder.did, key, keys: { keys: [publicJwk] }, vid, certificates, now, jti: "host-1",
+    });
+  const { token: hostGrant, grants: hostGrants } = await host();
+  const { token: emptyGrant } = await host([]);
+  const [hostToken, hostSeal] = hostGrant.split("~");
+  const hostClaims = JSON.parse(Buffer.from(hostToken.split(".")[1], "base64url").toString("utf8")) as Record<string, unknown>;
+  const reseal = async (token: string, over: Record<string, unknown> = {}, signer = server) =>
+    `${token}~${await signCert(signer, {
+      type: "host_grant", v: 1, sub: holder.did, tokenHash: b64url(vaultysCrypto.hash("sha256", Buf.from(token))),
+      keys: JSON.stringify({ keys: [publicJwk] }), issuedAt: NOW + 123, ...over,
+    })}`;
+  const remake = (over: Record<string, unknown>) => signJwt({ ...hostClaims, ...over }, "at+jwt", key);
+  const oldFormat = await signCert(server, {
+    type: "capability_grant", certId: "old", agentDid: holder.did, workspaceId: null,
+    grantedCapabilities: ["internet_access"], resourceLimits: null, scope: null, requestCert: "", issuedAt: NOW, expiresAt: null,
+  });
+  const hostGrantCases: { name: string; grant: string; expect: string; nowMs?: number }[] = [
+    { name: "valid", grant: hostGrant, expect: "ok" },
+    { name: "no rights at all", grant: emptyGrant, expect: "ok" },
+    { name: "a host whose clock is slow", grant: hostGrant, expect: "ok", nowMs: NOW - HOST_CLOCK_TOLERANCE * 1000 },
+    { name: "a host whose clock is far behind", grant: hostGrant, expect: "not_yet_valid", nowMs: NOW - (HOST_CLOCK_TOLERANCE + 6) * 1000 },
+    { name: "offline for eleven months", grant: hostGrant, expect: "ok", nowMs: NOW + 334 * 86_400_000 },
+    { name: "never renewed", grant: hostGrant, expect: "expired", nowMs: NOW + HOST_GRANT_LIFETIME * 1000 },
+    { name: "a certificate of the previous format", grant: oldFormat, expect: "wrong_type" },
+    { name: "the token without its seal", grant: hostToken, expect: "wrong_type" },
+    { name: "three parts", grant: `${hostGrant}~x`, expect: "malformed" },
+    { name: "empty seal", grant: `${hostToken}~`, expect: "bad_signature" },
+    { name: "sealed by another control plane", grant: await reseal(hostToken, {}, stranger), expect: "bad_signature" },
+    { name: "the seal of another token", grant: `${emptyGrant.split("~")[0]}~${hostSeal}`, expect: "proof_mismatch" },
+    { name: "another statement as seal", grant: `${hostToken}~${oldFormat}`, expect: "wrong_type" },
+    { name: "a later version of the seal", grant: await reseal(hostToken, { v: 2 }), expect: "wrong_type" },
+    { name: "unreadable keys", grant: await reseal(hostToken, { keys: "{" }), expect: "malformed" },
+    { name: "no key", grant: await reseal(hostToken, { keys: '{"keys":[]}' }), expect: "unknown_key" },
+    { name: "token of another issuer", grant: await reseal(await remake({ iss: ISSUER })), expect: "untrusted_issuer" },
+    { name: "token for a service", grant: await reseal(await remake({ aud: AUDIENCE })), expect: "wrong_audience" },
+    { name: "token about another host", grant: await reseal(await remake({ sub: stranger.did })), expect: "wrong_audience" },
+    { name: "altered token, sealed again", grant: await reseal(`${hostToken.slice(0, -4)}AAAA`), expect: "bad_signature" },
+    { name: "unknown constraint", grant: await reseal(await remake({ authorization_details: [{ ...standing, scope: { region: "eu" } }] })), expect: "malformed" },
+  ];
+
   // ── Ledger mapping: what each permission vector becomes on the wire ──
   const vectors = JSON.parse(readFileSync(at("./permission-vectors.json"), "utf8")) as {
     cases: { name: string; now: number; certs: Parameters<typeof selectGrants>[0] }[];
@@ -215,11 +270,17 @@ async function main() {
       issuedAt: SECOND, expiresAt: SECOND + 60, grants: full.grants,
     },
     dpop: { method: REQUEST.method, url: REQUEST.url, accessToken: full.token, jkt: dk.jkt, proofs: dpopProofs },
+    host: {
+      controlPlaneIdBase64: b64(server.id),
+      controlPlaneDid: server.did,
+      grants: hostGrantCases,
+      expected: { subject: holder.did, sealedAt: NOW + 123, issuedAt: SECOND, grants: hostGrants },
+    },
     grantDetails,
     wag: { token: wag, challengeBase64: b64(b.getCertificate()) },
   };
   writeFileSync(at("./wag-fixture.json"), JSON.stringify(fixture, null, 2) + "\n");
-  console.log(`wrote wag-fixture.json: ${accessTokens.length} tokens, ${dpopProofs.length} DPoP proofs`);
+  console.log(`wrote wag-fixture.json: ${accessTokens.length} tokens, ${dpopProofs.length} DPoP proofs, ${hostGrantCases.length} host grants`);
 }
 
 main().catch((err) => {

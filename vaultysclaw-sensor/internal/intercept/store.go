@@ -11,12 +11,13 @@ import (
 	"github.com/vaultys/VaultysClaw/sdk-go/authz"
 	"github.com/vaultys/VaultysClaw/sdk-go/grant"
 	"github.com/vaultys/VaultysClaw/sdk-go/rules"
+	"github.com/vaultys/VaultysClaw/sdk-go/wag"
 )
 
 // Store holds the verified decision inputs and reloads them from disk.
 //
 // Everything it serves has been checked against the pinned control-plane
-// identity: the capability grant via grant.Verify, the rule set via
+// identity: the capability grant via wag.VerifyHostGrant, the rule set via
 // rules.VerifySet. Nothing reaches Decide on an unverified path, which is what
 // makes the config channel's trustworthiness irrelevant — the flaw §9 identifies
 // in the earlier implementation, where a rule arriving over the socket was
@@ -92,8 +93,9 @@ func NewStore(opts StoreOptions) (*Store, error) {
 	return s, nil
 }
 
-// Provisioned reports whether a verified grant is currently in force. False
-// means this Store authorizes nothing — see StoreOptions.AllowUnprovisioned.
+// Provisioned reports whether any right is currently in force. False means this
+// Store authorizes nothing: no grant yet (see StoreOptions.AllowUnprovisioned),
+// or one that says so.
 func (s *Store) Provisioned() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -115,25 +117,24 @@ func (s *Store) Reload() error {
 	token, err := readToken(s.grantPath)
 	switch {
 	case err == nil:
-		body, verr := grant.Verify(s.anchor.VaultysID(), token, time.Now())
+		g, verr := wag.VerifyHostGrant(token, s.anchor.VaultysID(), time.Now())
+		if errors.Is(verr, wag.ErrOldGrant) && s.allowUnprovisioned && !s.Provisioned() {
+			// Left by a version from before host grants. Same as none: starting is
+			// what gets it replaced.
+			break
+		}
 		if verr != nil {
 			return signatureError("capability grant", s.grantPath, s.anchor.DID(), verr)
 		}
-		// The control plane asserts current status separately from the signature
-		// (see internal/grant). Until an actor_config push has been received
-		// there is no live assertion to read, so a provisioned grant is taken as
-		// active and the staleness bound is measured from when it was
-		// provisioned — the file's mtime. That is a real, checkable timestamp,
-		// not an assumption that the grant is fresh.
-		certs = []authz.Certificate{body.ToCertificate(authz.StatusActive)}
-		syncedAt = fileModTime(s.grantPath)
+		certs = g.Certificates
+		syncedAt = g.SealedAt
 	case os.IsNotExist(err) && s.allowUnprovisioned:
 		// No grant yet. Left empty rather than erroring: an empty certificate set
 		// authorizes nothing, which is the safe direction, and this client is
 		// expected to receive its grant over a connection it cannot open before
 		// starting.
 	case os.IsNotExist(err):
-		return fmt.Errorf("%w: expected a packcert grant at %s", ErrNoGrant, s.grantPath)
+		return fmt.Errorf("%w: expected a host grant at %s", ErrNoGrant, s.grantPath)
 	default:
 		return err
 	}
@@ -148,9 +149,6 @@ func (s *Store) Reload() error {
 			}
 			if err := ruleSet.Validate(s.attributionAvailable); err != nil {
 				return fmt.Errorf("intercept: %w", err)
-			}
-			if t := fileModTime(s.ruleSetPath); t.After(syncedAt) {
-				syncedAt = t
 			}
 		case os.IsNotExist(err):
 			// No rule set is a valid configuration: every request is then
@@ -213,12 +211,12 @@ func (s *Store) Summary() string {
 		hostRules = len(s.ruleSet.Rules)
 		resourceRules = len(s.ruleSet.ResourceRules)
 	}
-	provisioned := "never"
+	issued := "never"
 	if !s.syncedAt.IsZero() {
-		provisioned = s.syncedAt.UTC().Format(time.RFC3339)
+		issued = s.syncedAt.UTC().Format(time.RFC3339)
 	}
-	return fmt.Sprintf("capabilities=%s allowedDomains=%s hostRules=%d resourceRules=%d provisionedAt=%s",
-		caps, domains, hostRules, resourceRules, provisioned)
+	return fmt.Sprintf("capabilities=%s allowedDomains=%s hostRules=%d resourceRules=%d grantIssuedAt=%s",
+		caps, domains, hostRules, resourceRules, issued)
 }
 
 // readToken reads a token file, tolerating trailing whitespace from an operator
@@ -233,13 +231,6 @@ func readToken(path string) (string, error) {
 		return "", fmt.Errorf("intercept: %s is empty", path)
 	}
 	return token, nil
-}
-
-func fileModTime(path string) time.Time {
-	if info, err := os.Stat(path); err == nil {
-		return info.ModTime()
-	}
-	return time.Time{}
 }
 
 // signatureError explains a failed signature check in terms of what actually
@@ -259,7 +250,7 @@ func fileModTime(path string) time.Time {
 // which file, whose signature was expected, and that deleting it is safe because
 // the control plane re-pushes it on connect.
 func signatureError(kind, path, anchorDID string, err error) error {
-	if !errors.Is(err, grant.ErrBadSignature) {
+	if !errors.Is(err, grant.ErrBadSignature) && wag.CodeOf(err) != wag.BadSignature {
 		return fmt.Errorf("intercept: verifying the %s: %w", kind, err)
 	}
 	return fmt.Errorf(

@@ -97,6 +97,10 @@ const (
 	// derived from the unsigned half must therefore be unable to *weaken* what
 	// this host enforces — see ActorConfigPayload.
 	MsgActorConfig MessageType = "actor_config"
+	// MsgActorConfigRequest asks for a fresh MsgActorConfig, which is how a host
+	// renews the grant it enforces. No payload: the control plane answers about
+	// the identity that authenticated.
+	MsgActorConfigRequest MessageType = "actor_config_request"
 	// MsgHookAudit carries a batch of tool-call decisions recorded by
 	// vaultysclaw-hooks (docs/HARNESS_HOOKS.md). Sent by a kind:"harness" Actor
 	// only after MsgAuthComplete; see HookAuditPayload.
@@ -108,7 +112,7 @@ const (
 	MsgHookCoverage MessageType = "hook_coverage"
 	// MsgCertStatusRequest asks the control plane for one certificate's current
 	// status (docs/CERTIFICATE_WEB_OF_TRUST.md §4.1). The payload carries a
-	// packcert token signed by this client's own identity — grant.SignStatusRequest.
+	// token signed by this client's own identity — grant.SignStatusRequest.
 	MsgCertStatusRequest MessageType = "cert_status_request"
 	// MsgCertStatusResponse is the control plane's answer: a token signed by the
 	// control plane's key (grant.VerifyStatusResponse), so it can be persisted and
@@ -280,9 +284,11 @@ type ActorConfigPayload struct {
 	// it enforces — which means an admin cannot relax a host from the console at
 	// all. Null from a control plane that predates this field.
 	KindConfigToken *string `json:"kindConfigToken"`
-	// GrantToken is a packcert capability grant, signed by the control plane and
-	// verified offline against the pinned anchor. Safe to persist and enforce on
-	// precisely because the transport is not trusted to deliver it intact.
+	// GrantToken is what this host may do: a host grant, sealed by the control
+	// plane and verified offline against the pinned anchor with
+	// wag.AcceptHostGrant. Safe to persist and enforce on precisely because the
+	// transport is not trusted to deliver it intact. A grant without any right is
+	// how a revocation arrives; nil says nothing and must erase nothing.
 	GrantToken *string `json:"grantToken"`
 	// RuleSetToken is a signed rule set, with the same property.
 	RuleSetToken *string `json:"ruleSetToken"`

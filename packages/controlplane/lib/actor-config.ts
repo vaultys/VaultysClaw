@@ -15,13 +15,11 @@
  * received a push, because both go through the same verification. The push saves
  * an operator a manual step; it does not confer any authority the files lacked.
  */
-import {
-  CapabilityCertificateDAO,
-  ActorDAO,
-  ServerIdentityDAO,
-  CustomCapabilityDAO,
-} from "@/db";
-import { isCustomCapability } from "@vaultysclaw/policy";
+import type { Actor } from "@prisma/client";
+import { issueHostGrant } from "@vaultysclaw/wag";
+import { ActorDAO, ServerIdentityDAO } from "@/db";
+import { actorThumbprint, effectiveCertificates } from "./oauth/rights";
+import { getPublicKeys, getSigningKey } from "./oauth/signing-keys";
 import { resolveTrustPolicy } from "./trust-policy";
 import {
   parseProxyKindConfig,
@@ -37,27 +35,11 @@ import {
 } from "./harness-kind";
 import type { ActorConfigPayload } from "./protocol";
 
-/**
- * `certFormat` values whose signed bytes actually carry what was granted.
- *
- * Only `packcert` qualifies. A `challenger`-format certificate deliberately
- * carries no signed metadata — a Go-side Challenger verification bug makes
- * non-empty signed metadata unverifiable, so capabilities travel as a plain
- * adjacent field (see `CertIssuedPayload`'s doc comment). It therefore proves
- * live mutual presence, not *what* was granted, and cannot back a third-party
- * authorization decision (§8.1). Silently sending one would give an interception
- * point a token it must reject, and the reason would be invisible here.
- */
-const VERIFIABLE_CERT_FORMAT = "packcert";
-
 export interface ActorConfigResult {
   payload: ActorConfigPayload;
-  /**
-   * Non-fatal problems an admin needs to see: a proxy whose only certificate is
-   * challenger-format, or one holding no certificate at all. Both produce a
-   * valid payload that enforces nothing, which is exactly the state that looks
-   * identical to a working one.
-   */
+  /** The certificate the grant carries, for an enforcing kind that has one. */
+  certId?: string;
+  /** Non-fatal problems an admin needs to see, such as a host that holds no right. */
   warnings: string[];
 }
 
@@ -87,7 +69,7 @@ export async function buildActorConfig(did: string): Promise<ActorConfigResult |
   const warnings: string[] = [];
 
   if (actor.kind === "harness") {
-    return buildHarnessConfig(did, actor.kindConfig, actor.workspaceId, warnings);
+    return buildHarnessConfig(actor, warnings);
   }
 
   if (actor.kind !== "proxy") {
@@ -123,7 +105,7 @@ export async function buildActorConfig(did: string): Promise<ActorConfigResult |
     );
   }
 
-  const grantToken = await resolveGrantToken(did, warnings);
+  const grant = await issueGrant(actor, warnings);
   const ruleSetToken = await signRuleSet(kindConfig);
   const trust = await resolveTrust(kindConfig, actor.workspaceId);
 
@@ -138,10 +120,11 @@ export async function buildActorConfig(did: string): Promise<ActorConfigResult |
     payload: {
       kindConfig,
       kindConfigToken: await signKindConfig(kindConfig),
-      grantToken,
+      grantToken: grant.token,
       ruleSetToken,
       trust,
     },
+    certId: grant.certId,
     warnings,
   };
 }
@@ -168,28 +151,23 @@ async function signKindConfig(kindConfig: unknown): Promise<string> {
  * variations of a single thing. They are two interception points that happen to
  * be provisioned the same way.
  */
-async function buildHarnessConfig(
-  did: string,
-  raw: unknown,
-  workspaceId: string | null,
-  warnings: string[]
-): Promise<ActorConfigResult> {
+async function buildHarnessConfig(actor: Actor, warnings: string[]): Promise<ActorConfigResult> {
   let kindConfig: HarnessKindConfig;
   try {
-    kindConfig = parseHarnessKindConfig(raw);
+    kindConfig = parseHarnessKindConfig(actor.kindConfig);
   } catch (err) {
     // Same refusal as the proxy's, for the same reason: a malformed stored
     // config silently becoming the default would drop every deny rule the admin
     // wrote *and* replace `explicit` with `observe`, turning enforcement off
     // through a parse error nobody sees.
     throw new Error(
-      `actor-config: ${did}'s kindConfig is invalid and cannot be pushed: ${
+      `actor-config: ${actor.did}'s kindConfig is invalid and cannot be pushed: ${
         err instanceof Error ? err.message : String(err)
       }`
     );
   }
 
-  const grantToken = await resolveGrantToken(did, warnings);
+  const grant = await issueGrant(actor, warnings);
   const ruleSetToken = await signHarnessRuleSet(kindConfig);
   warnings.push(...harnessKindConfigWarnings(kindConfig));
 
@@ -197,14 +175,15 @@ async function buildHarnessConfig(
     payload: {
       kindConfig,
       kindConfigToken: await signKindConfig(kindConfig),
-      grantToken,
+      grantToken: grant.token,
       ruleSetToken,
       // The harness's own maxStatusAgeSeconds is authoritative for it, exactly as
       // the proxy's is for the proxy: an offline decider cannot perform the live
       // query `trust.stapleTtlSeconds` describes, so the value is translated at
       // the push rather than copied.
-      trust: await resolveTrustFrom(kindConfig.maxStatusAgeSeconds, workspaceId),
+      trust: await resolveTrustFrom(kindConfig.maxStatusAgeSeconds, actor.workspaceId),
     },
+    certId: grant.certId,
     warnings,
   };
 }
@@ -226,65 +205,44 @@ async function signHarnessRuleSet(config: HarnessKindConfig): Promise<string | n
 }
 
 /**
- * Pick the certificate an interception point will enforce on.
+ * What an enforcing Actor may do, as a host grant (docs/WAG_TOKENS.md §6.4).
  *
- * Active, packcert-format, newest first — `CapabilityCertificateDAO.list`
- * already orders by `issuedAt desc`. Only one is sent: `resolvePermission` takes
- * a set, but an interception point's authority is its own single grant, and
- * sending several would make "which one authorized this" ambiguous in the audit
- * trail for no gain.
- */
-async function resolveGrantToken(did: string, warnings: string[]): Promise<string | null> {
-  const active = await CapabilityCertificateDAO.list({ agentDid: did, status: "active" });
-  if (active.length === 0) {
-    warnings.push(
-      "This proxy holds no active certificate, so it will refuse every governed request. Issue one before pointing agents at it."
-    );
-    return null;
-  }
-
-  const verifiable = active.find((c) => c.certFormat === VERIFIABLE_CERT_FORMAT);
-  if (!verifiable) {
-    warnings.push(
-      `This proxy's active certificate(s) are ${active
-        .map((c) => c.certFormat)
-        .join(", ")} format, which carry no signed capability metadata and cannot be re-verified offline. ` +
-        `Issue a ${VERIFIABLE_CERT_FORMAT} grant instead — until then the proxy will refuse every governed request.`
-    );
-    return null;
-  }
-
-  // A stale custom capability can't be filtered out of a packcert the way it can out of a
-  // `cert_status_response`: the capability list here is *inside* the signature, so removing a name
-  // would mean re-minting the certificate under a new id. Rather than push a grant that asserts,
-  // to an offline verifier, a capability the registry has deleted — the one place where fail-closed
-  // would otherwise silently not hold — withhold it and say why. The same shape as the
-  // challenger-format refusal above: no authority, and a warning an admin actually sees.
-  const stale = await staleCustomCapabilities(verifiable.capabilities as string[]);
-  if (stale.length > 0) {
-    warnings.push(
-      `This proxy's certificate grants ${stale.join(", ")}, which ${
-        stale.length === 1 ? "is" : "are"
-      } no longer in the custom-capability registry. ` +
-        `Its capabilities are baked into the signature and cannot be filtered, so the grant is withheld and the proxy will refuse every governed request. ` +
-        `Re-add the capability, or revoke this certificate and issue a replacement.`
-    );
-    return null;
-  }
-
-  return verifiable.certificate;
-}
-
-/**
- * Which of these capabilities are custom names the registry no longer knows about.
+ * Only its newest effective certificate, not all of them: an interception point's authority is one
+ * grant, which an admin narrows by issuing another. If the newest has nothing left, neither does the
+ * host; falling back to an older one could give back more than was taken away.
  *
- * Skips the DB round-trip entirely for the common case of a certificate carrying only built-ins.
+ * Never null: a host with no right is told so, which is how a revocation reaches it.
  */
-async function staleCustomCapabilities(capabilities: string[]): Promise<string[]> {
-  const custom = capabilities.filter(isCustomCapability);
-  if (custom.length === 0) return [];
-  const known = new Set(await CustomCapabilityDAO.listNames());
-  return custom.filter((c) => !known.has(c));
+async function issueGrant(actor: Actor, warnings: string[]): Promise<{ token: string; certId?: string }> {
+  // Before reading, so that of two pushes the later-stamped one knows at least as much.
+  const now = Date.now();
+  const [certificates, controlPlane, key, keys] = await Promise.all([
+    effectiveCertificates(actor, now),
+    ServerIdentityDAO.getServerVaultysId(),
+    getSigningKey(),
+    getPublicKeys(),
+  ]);
+  const newest = certificates.find((c) => c.status === "active");
+  const { token, grants } = await issueHostGrant({
+    controlPlane,
+    subject: actor.did,
+    key,
+    keys,
+    vid: actorThumbprint(actor) ?? undefined,
+    certificates: newest ? [newest] : [],
+    now,
+  });
+  if (!newest) {
+    warnings.push(
+      "This Actor holds no active certificate, so it refuses every governed request. Issue one before relying on it."
+    );
+  } else if (grants.length === 0) {
+    warnings.push(
+      `The newest certificate (${newest.id}) grants nothing any more: its capabilities were deleted from the registry. ` +
+        "Every governed request is refused. Re-add the capability, or issue another certificate."
+    );
+  }
+  return { token, certId: grants[0]?.cert_id };
 }
 
 /** Sign the rule set from the stored config, or null when there are no rules. */

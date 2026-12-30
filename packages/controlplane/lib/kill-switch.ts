@@ -31,6 +31,7 @@ import {
   type CertificateStatus,
 } from "@vaultysclaw/policy";
 import { KillSwitchDAO } from "@/db";
+import { sharedCache } from "./shared-cache";
 
 /**
  * How long the armed set may be trusted without re-reading — the same shape and
@@ -39,10 +40,9 @@ import { KillSwitchDAO } from "@/db";
  * `handleCertStatusRequest` is the hot path: this package's CLAUDE.md "Scale"
  * section records that a single extra `Setting` read per handshake was enough to
  * collapse a 7,000-Actor ramp, so an uncached query here would reintroduce
- * exactly that. The control plane's HTTP and WebSocket servers share one process
- * (`server.ts`), so an admin arming the switch invalidates this cache in the
- * same process that answers status requests — the TTL only bounds out-of-band
- * changes (a second instance, or a direct database write).
+ * exactly that. `lib/shared-cache.ts` is what lets an admin arming the switch
+ * invalidate the copy that answers status requests — the TTL only bounds
+ * out-of-band changes (a second instance, or a direct database write).
  */
 const CACHE_TTL_MS = 5_000;
 
@@ -65,9 +65,6 @@ export interface SuppressibleActor {
   workspaceId: string | null;
 }
 
-let cache: { state: KillSwitchState; at: number } | null = null;
-let inFlight: Promise<KillSwitchState> | null = null;
-
 function toState(rows: KillSwitch[]): KillSwitchState {
   const byWorkspace = new Map<string, KillSwitch>();
   let global: KillSwitch | null = null;
@@ -78,24 +75,10 @@ function toState(rows: KillSwitch[]): KillSwitchState {
   return { global, byWorkspace };
 }
 
-export async function getKillSwitchState(): Promise<KillSwitchState> {
-  const now = Date.now();
-  if (cache && now - cache.at < CACHE_TTL_MS) return cache.state;
+const cache = sharedCache("kill-switch", CACHE_TTL_MS, async () => toState(await KillSwitchDAO.list()));
 
-  // Collapse concurrent misses into one query, so a fleet reconnecting all at
-  // once after a disarm doesn't issue one identical query per Actor.
-  if (!inFlight) {
-    inFlight = KillSwitchDAO.list()
-      .then((rows) => {
-        const state = toState(rows);
-        cache = { state, at: Date.now() };
-        return state;
-      })
-      .finally(() => {
-        inFlight = null;
-      });
-  }
-  return inFlight;
+export async function getKillSwitchState(): Promise<KillSwitchState> {
+  return cache.get();
 }
 
 /**
@@ -107,7 +90,7 @@ export async function getKillSwitchState(): Promise<KillSwitchState> {
  * the explicit invalidation rather than relying on the TTL alone.
  */
 export function invalidateKillSwitchCache(): void {
-  cache = null;
+  cache.invalidate();
 }
 
 /**

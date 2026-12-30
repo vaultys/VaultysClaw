@@ -8,4 +8,5 @@ export * from "./workload";
 export * from "./proof";
 export * from "./ledger";
 export * from "./access-token";
+export * from "./host-grant";
 export * from "./dpop";

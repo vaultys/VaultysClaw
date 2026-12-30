@@ -2,13 +2,16 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"time"
 
 	"github.com/vaultys/VaultysClaw/sdk-go/grant"
 	"github.com/vaultys/VaultysClaw/sdk-go/rules"
 	"github.com/vaultys/VaultysClaw/sdk-go/vconn"
+	"github.com/vaultys/VaultysClaw/sdk-go/wag"
 	"github.com/vmihailenco/msgpack/v5"
 
 	"github.com/vaultys/vaultysclaw-hooks/internal/state"
@@ -26,6 +29,9 @@ type pushedConfig struct {
 // PushReport says what a push changed, for the agent's log.
 type PushReport struct {
 	GrantWritten bool
+	// Rights lists the capabilities granted. Empty with GrantWritten means the
+	// control plane says this host has none.
+	Rights       []string
 	RulesWritten bool
 	// SignedConfig reports whether settings came from a verified token (and so
 	// could move in either direction) or from the unsigned copy (tighten only).
@@ -42,9 +48,9 @@ type PushReport struct {
 //     written. A push that carries one bad token writes nothing at all —
 //     applying a fresh grant next to a stale rule set would enforce a
 //     combination no admin authored.
-//  2. A nil token clears nothing. The control plane sends null when it has
-//     nothing to give, and an unauthenticated message must not be able to erase
-//     a working policy.
+//  2. A nil token clears nothing: an unauthenticated message must not be able to
+//     erase a working policy. Rights are withdrawn by a sealed grant without any.
+//     A push older than the grant held is ignored whole, since two can cross.
 //  3. Settings: a signed kindConfig is authoritative in both directions; an
 //     unsigned one may only tighten.
 //
@@ -53,12 +59,22 @@ type PushReport struct {
 // a ratchet: an admin could later relax the org-wide bound and this host would
 // never follow. The harness kind's own maxStatusAgeSeconds, signed in the
 // kindConfig, is the knob for this host, and moves both ways.
-func ApplyPush(scope state.Scope, p state.Paths, anchor *grant.Anchor, payload vconn.ActorConfigPayload, now time.Time) (PushReport, error) {
+func ApplyPush(scope state.Scope, p state.Paths, anchor *grant.Anchor, hostDID string, payload vconn.ActorConfigPayload, now time.Time) (PushReport, error) {
 	var rep PushReport
 
 	if payload.GrantToken != nil {
-		if _, err := grant.Verify(anchor.VaultysID(), *payload.GrantToken, now); err != nil {
-			return rep, fmt.Errorf("agent: pushed grant does not verify against %s; nothing applied: %w", anchor.DID(), err)
+		held, err := os.ReadFile(p.Grant)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return rep, err
+		}
+		g, err := wag.AcceptHostGrant(*payload.GrantToken, string(held), anchor.VaultysID(), hostDID, now)
+		if err != nil {
+			return rep, fmt.Errorf("agent: pushed grant not accepted (control plane %s); nothing applied: %w", anchor.DID(), err)
+		}
+		for _, c := range g.Certificates {
+			for _, capability := range c.Capabilities {
+				rep.Rights = append(rep.Rights, string(capability))
+			}
 		}
 	}
 	if payload.RuleSetToken != nil {
@@ -191,10 +207,4 @@ func stricterAge(pushed, local int) bool {
 		return true
 	}
 	return pushed < local
-}
-
-// fileExists is used by the agent's startup log.
-func fileExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
 }

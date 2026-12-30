@@ -4,7 +4,7 @@ import { resolvePermission } from "@vaultysclaw/trust";
 import { describe, expect, it } from "vitest";
 import {
   assertVidHolder, certificatesFromDetails, resolveAssurance, vidThumbprint, verifyAccessToken, verifyDpopProof,
-  verifyWag, WagError,
+  verifyHostGrant, verifyWag, WagError,
 } from "../src";
 import { Buf } from "./helpers";
 
@@ -56,6 +56,29 @@ describe("shared TS/Go token fixture", () => {
     expect(vidThumbprint(id)).toBe(h.vid);
     const t = await verifyAccessToken(f.accessTokens[0].token, options);
     expect(await outcome(async () => assertVidHolder(t, id))).toBe(h.isTokenHolder ? "ok" : "wrong_holder");
+  });
+
+  describe("host grants", () => {
+    const controlPlane = idOf(f.host.controlPlaneIdBase64);
+
+    it.each(f.host.grants)("$name", async (c: any) => {
+      expect(await outcome(() => verifyHostGrant(c.grant, { controlPlane, now: c.nowMs ?? f.nowMs }))).toBe(c.expect);
+    });
+
+    it("decodes every field, and an empty grant as no certificate", async () => {
+      const { grants, ...rest } = f.host.expected;
+      const full = await verifyHostGrant(f.host.grants[0].grant, { controlPlane, now: f.nowMs });
+      expect(full).toMatchObject(rest);
+      expect(full.certificates).toEqual(certificatesFromDetails(grants, rest.subject));
+      expect(full.confirmation?.vid).toBe(f.holders[0].vid);
+      const empty = await verifyHostGrant(f.host.grants[1].grant, { controlPlane, now: f.nowMs });
+      expect(empty.certificates).toEqual([]);
+    });
+
+    it("is refused by a service, which trusts another issuer", async () => {
+      const token = f.host.grants[0].grant.split("~")[0];
+      expect(await outcome(() => verifyAccessToken(token, options))).toBe("untrusted_issuer");
+    });
   });
 
   it.each(vectors.cases)("ledger mapping: $name", (c: any) => {

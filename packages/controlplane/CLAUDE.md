@@ -796,10 +796,8 @@ may hold a name; what it *permits* is decided by whichever application binds an 
   is the authoritative propagation path: deleting a registry row stops those grants resolving on
   every holder's next refresh, whether or not the revocation reached them. `deliverApprovedCapabilities`
   re-filters too, so a reconnect can't re-hydrate a name deleted while the Actor was offline.
-  - **One place it can't hold, and says so**: `lib/actor-config.ts`'s `grantToken` is a packcert
-    whose capabilities are *inside* the signature, so a stale name can't be filtered out without
-    re-minting under a new id. That grant is **withheld** with an admin-visible warning instead —
-    same shape as the existing challenger-format refusal.
+  - The host grant of an enforcing kind follows the same rule: `lib/actor-config.ts` builds it from
+    `effectiveCertificates`, so a deleted name is absent from the next push.
 - **Deletion is a mass revoke and the UI says so.** `app/admin/integrations/capabilities/[id]`
   shows the affected-grant count, requires the name typed to confirm, then revokes each affected
   certificate and pushes `actor_config` to connected holders. Steps beyond the delete are belt and
@@ -915,13 +913,16 @@ connected Actors and then closes their sockets. The push matters on its own — 
 held certificate `revoked` locally on receipt, so a cooperating holder stops authorizing before the
 socket drops. Closing is the cheap part; a modified binary reconnects regardless, which is exactly
 why the handshake refusal and the signed status, not the disconnect, are what enforce this
-(docs/CERTIFICATE_WEB_OF_TRUST.md §1). Disarming pushes nothing: those sockets are already gone and
+(docs/CERTIFICATE_WEB_OF_TRUST.md §1). A `proxy` or `harness` decides offline, so it is
+first pushed an `actor_config` whose grant is empty; `deleteActorAction` does the same. Disarming pushes nothing: those sockets are already gone and
 their clients come back on their own.
 
 **Caching.** The armed set is cached in-process for 5 s with explicit invalidation on every
 arm/disarm, mirroring `CustomCapabilityDAO`'s name cache and for the same reason — see Scale below.
-The HTTP and WS servers share one process (`server.ts`), so a Server Action's invalidation reaches
-the status handler; the TTL only bounds out-of-band changes.
+The TTL only bounds out-of-band changes. Any such cache must be a `sharedCache` (`lib/shared-cache.ts`): a
+production build loads each module twice, once for `server.ts` and once in Next.js's bundle, so a module
+variable cleared by a Server Action stays full on the socket side. An armed switch then disconnects nobody.
+Tests and dev do not show it.
 
 **UI**: `components/KillSwitchPanel.tsx` (one component, both scopes) on `/admin/settings` and a
 workspace's Overview tab, plus a persistent red banner in `app/admin/layout.tsx` so an armed switch
@@ -954,6 +955,10 @@ The control plane as a token issuer and OAuth authorization server. Design and t
 Routes: `app/oauth/{token,vaultysid/challenge,introspect,session}` and `app/.well-known/`. Console:
 Integrations → Token issuers and Connected services (`?tab=tokens` still opens the first).
 
+- **Host grants** (`lib/actor-config.ts`, design §6.4) are what `proxy` and `harness` enforce. One is always
+  sent, empty when the Actor has no right: never return null instead, or a revocation reaches nobody. It
+  carries the newest effective certificate only. A renewal (`actor_config_request`) is recorded as a status
+  check and otherwise not logged.
 - **The inspector must stay read-only and silent.** It calls `verifyAssertion`, `verifyAccessToken` and
   `withdrawn`, never a copy of their rules, spends no grant and admits no agent. A pasted token may still be
   usable: never log it, audit it or put it in a URL.

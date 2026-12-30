@@ -1,5 +1,6 @@
 import type { CustomCapability } from "@prisma/client";
 import { parseCustomCapability } from "@vaultysclaw/policy";
+import { sharedCache } from "@/lib/shared-cache";
 import { prisma } from "./client";
 
 /**
@@ -17,8 +18,13 @@ interface Names {
   requiresVerified: string[];
 }
 
-let nameCache: (Names & { at: number }) | null = null;
-let inFlight: Promise<Names> | null = null;
+const nameCache = sharedCache("custom-capability-names", CACHE_TTL_MS, async (): Promise<Names> => {
+  const rows = await prisma.customCapability.findMany({ select: { name: true, requiresVerified: true } });
+  return {
+    names: rows.map((r) => r.name),
+    requiresVerified: rows.filter((r) => r.requiresVerified).map((r) => r.name),
+  };
+});
 
 /**
  * The org-global registry of admin-defined `vendor:action` capability names
@@ -87,37 +93,12 @@ export class CustomCapabilityDAO {
    * performance knob.
    */
   static async listNames(): Promise<string[]> {
-    return (await CustomCapabilityDAO.cachedNames()).names;
+    return (await nameCache.get()).names;
   }
 
   /** The names an agent that did not prove its VaultysID never receives. Same cache. */
   static async listRequiresVerified(): Promise<string[]> {
-    return (await CustomCapabilityDAO.cachedNames()).requiresVerified;
-  }
-
-  private static async cachedNames(): Promise<Names> {
-    const now = Date.now();
-    if (nameCache && now - nameCache.at < CACHE_TTL_MS) return nameCache;
-
-    // Collapse concurrent misses into one query. Without this a ramp of N Actors arriving together
-    // issues N identical queries before the first one resolves — the exact stampede the cache is
-    // meant to prevent.
-    if (!inFlight) {
-      inFlight = prisma.customCapability
-        .findMany({ select: { name: true, requiresVerified: true } })
-        .then((rows) => {
-          const result = {
-            names: rows.map((r) => r.name),
-            requiresVerified: rows.filter((r) => r.requiresVerified).map((r) => r.name),
-          };
-          nameCache = { ...result, at: Date.now() };
-          return result;
-        })
-        .finally(() => {
-          inFlight = null;
-        });
-    }
-    return inFlight;
+    return (await nameCache.get()).requiresVerified;
   }
 
   /**
@@ -127,7 +108,7 @@ export class CustomCapabilityDAO {
    * would mean grants resolving after an admin was told they had been withdrawn.
    */
   static invalidateCache(): void {
-    nameCache = null;
+    nameCache.invalidate();
   }
 
   /**

@@ -48,8 +48,8 @@ export default function DeleteActorPanel({
           <>
             This will <strong className="font-medium">revoke {activeCertificateCount} active certificate
             {activeCertificateCount === 1 ? "" : "s"}</strong> and then remove the Actor. Any host
-            holding one stops being authorized at its next status check — including hosts that
-            enforce offline and are not connected right now.
+            holding one loses it at once if it is connected. One that enforces offline and is not
+            connected keeps its last grant until its max status age.
           </>
         ) : (
           <>This Actor holds no active certificates. Removing it ends nothing that is still running.</>

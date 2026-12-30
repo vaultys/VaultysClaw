@@ -44,11 +44,13 @@ func Run(o install.Options, installers []install.Installer, w io.Writer) bool {
 		fmt.Fprintf(w, "policy:  anchor %s, no capability grant yet\n", pol.AnchorDID)
 	default:
 		fmt.Fprintf(w, "policy:  grant verified against %s, rule set: %v\n", pol.AnchorDID, pol.Rules != nil)
-		c := pol.Certs[0]
-		fmt.Fprintf(w, "status:  %s as of %s (%s), %d capabilities\n",
-			c.Status, pol.SyncedAt.Format(time.RFC3339), pol.StatusSource, len(c.Capabilities))
-		if pol.StatusSource == state.StatusFromPush {
-			fmt.Fprintln(w, "         no signed status check for this grant yet — is `vaultysclaw-hooks agent` running?")
+		capabilities := 0
+		for _, c := range pol.Certs {
+			capabilities += len(c.Capabilities)
+		}
+		fmt.Fprintf(w, "rights:  %d capabilities as of %s\n", capabilities, pol.SyncedAt.Format(time.RFC3339))
+		if len(pol.Certs) == 0 {
+			fmt.Fprintln(w, "         the control plane grants this host nothing — every governed call would be refused in enforce mode")
 		}
 	}
 

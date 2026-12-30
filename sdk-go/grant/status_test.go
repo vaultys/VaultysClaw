@@ -120,11 +120,13 @@ func TestStatusResponseRejectsOtherKeysAndTypes(t *testing.T) {
 	if _, err := VerifyStatusResponse(other, f.Token, time.Now(), 0); !errors.Is(err, ErrBadSignature) {
 		t.Fatalf("wrong anchor must fail the signature, got %v", err)
 	}
-	// A grant fixture is a valid packcert from the same key, but not a status response.
-	g := loadFixture(t)
-	_, server := loadStatusFixture(t)
-	if _, err := VerifyStatusResponse(server, g.Token, time.Now(), 0); !errors.Is(err, ErrWrongType) {
-		t.Fatalf("a capability grant must not pass as a status response, got %v", err)
+	// Genuinely signed by the right key, but another kind of statement.
+	statement, err := Sign(other, map[string]any{"type": "capability_grant", "status": "active"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyStatusResponse(other, statement, time.Now(), 0); !errors.Is(err, ErrWrongType) {
+		t.Fatalf("another statement must not pass as a status response, got %v", err)
 	}
 	// A status response signed with a status outside the union.
 	forged, err := Sign(other, map[string]any{"type": statusResponseType, "certId": "x", "status": "suspended", "checkedAt": 1})
@@ -233,18 +235,6 @@ func TestStatusRequestFixture(t *testing.T) {
 	if committed.Token != token {
 		t.Fatal("the committed Go→TS request fixture no longer matches what SignStatusRequest produces; " +
 			"regenerate with -update and re-run packages/policy's status-conformance test")
-	}
-}
-
-func TestApplyStatusOnlyNarrows(t *testing.T) {
-	b := &Body{CertID: "c1", AgentDID: "did:x", GrantedCapabilities: []string{"file_read", "code_execution", "acme:deploy"}}
-	resp := &StatusResponse{CertID: "c1", Status: "active", Capabilities: []string{"file_read", "internet_access"}}
-	cert := b.ApplyStatus(resp)
-	if cert.Status != authz.StatusActive {
-		t.Fatalf("status = %q", cert.Status)
-	}
-	if len(cert.Capabilities) != 1 || cert.Capabilities[0] != "file_read" {
-		t.Fatalf("a status response must narrow to the intersection, got %v", cert.Capabilities)
 	}
 }
 

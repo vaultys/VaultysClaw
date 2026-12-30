@@ -68,6 +68,21 @@ type fixture struct {
 			JKT    string `json:"jkt"`
 		} `json:"proofs"`
 	} `json:"dpop"`
+	Host struct {
+		ControlPlaneIDBase64 string `json:"controlPlaneIdBase64"`
+		ControlPlaneDID      string `json:"controlPlaneDid"`
+		Grants               []struct {
+			Name   string `json:"name"`
+			Grant  string `json:"grant"`
+			Expect string `json:"expect"`
+			NowMs  int64  `json:"nowMs"`
+		} `json:"grants"`
+		Expected struct {
+			Subject  string          `json:"subject"`
+			SealedAt int64           `json:"sealedAt"`
+			Grants   json.RawMessage `json:"grants"`
+		} `json:"expected"`
+	} `json:"host"`
 	GrantDetails map[string]json.RawMessage `json:"grantDetails"`
 	WAG          struct {
 		Token           string `json:"token"`
@@ -90,7 +105,7 @@ func load(t *testing.T) (fixture, VerifyOptions) {
 	t.Helper()
 	var f fixture
 	readJSON(t, fixturePath, &f)
-	if len(f.AccessTokens) < 30 || len(f.DPoP.Proofs) < 9 {
+	if len(f.AccessTokens) < 30 || len(f.DPoP.Proofs) < 9 || len(f.Host.Grants) < 20 {
 		t.Fatal("the fixture is truncated")
 	}
 	keys, err := ParseKeySet(f.JWKS)

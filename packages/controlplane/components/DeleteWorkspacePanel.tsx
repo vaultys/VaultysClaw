@@ -49,8 +49,8 @@ export default function DeleteWorkspacePanel({
               revoke {scopedCertificateCount} active certificate
               {scopedCertificateCount === 1 ? "" : "s"} scoped to this workspace
             </span>
-            . Any host holding one stops being authorized at its next status check — including
-            hosts that enforce offline and are not connected right now.{" "}
+            . Any host holding one loses it at once if it is connected. One that enforces offline
+            and is not connected keeps its last grant until its max status age.{" "}
           </>
         ) : (
           <>No active certificate is scoped to this workspace, so nothing running loses access. </>

@@ -10,7 +10,7 @@ Built and tested in `vaultysclaw-sensor/`:
 | Package | What |
 |---|---|
 | `internal/authz` | §3.3's Go port of `resolvePermission`, held to `packages/trust` by `conformance/permission-vectors.json` (25 cases, run by both suites) |
-| `internal/grant` | §9.2's offline packcert verification + the §8.1 trust anchor, with a TypeScript-signed interop fixture (`conformance/grant-fixture.json`) |
+| `sdk-go/wag`, `sdk-go/grant` | §9.2's offline verification of the host grant ([`WAG_TOKENS.md`](WAG_TOKENS.md) §6.4, `conformance/wag-fixture.json`) and the §8.1 trust anchor |
 | `internal/rules` | §5.2's signed rule sets, subjects, deny-overrides, strict host matching |
 | `internal/intercept` | §8 tier-1 CONNECT proxy: `Decide`, the listener, the durable audit spool (G7), and the store that verifies both artefacts against the anchor |
 | `internal/config` + `cmd/sensor` | the `intercept` config block and role wiring — disabled by default, `explicit` mode only |
@@ -25,7 +25,7 @@ Built in `packages/controlplane`:
 |---|---|
 | `lib/proxy-rules.ts` | §5.2.0 rule-set authoring, validation, and signing, pinned to the Go verifier by `conformance/rules-fixture.json` |
 | `lib/proxy-kind.ts` | the `proxy` kind's `kindConfig` schema, parsing, and author-time warnings |
-| `lib/actor-config.ts` | building the §12 payload: packcert grant selection, rule-set signing, and the translated trust block |
+| `lib/actor-config.ts` | building the §12 payload: the host grant, rule-set signing, and the translated trust block |
 | `lib/protocol.ts` | the `actor_config` message type and payload (§12) |
 | `lib/ws-server.ts` | `pushActorConfig`, sent on reconnect and after certificate issuance |
 | `lib/actor-kinds.ts` + map components | the `proxy` kind |
@@ -108,7 +108,7 @@ flowchart LR
       DEC["<b>decide</b><br/>resolvePermission<br/>PolicyEnforcer"]
       OBS["<b>observe</b><br/>collector · correlation<br/>detector"]
       VC["<b>vconn</b><br/>WS + Challenger"]
-      LS[("local state<br/>packcert grant<br/>kindConfig · spool")]
+      LS[("local state<br/>host grant<br/>kindConfig · spool")]
     end
   end
 
@@ -622,8 +622,8 @@ bug makes non-empty signed metadata unverifiable, so capabilities travel as a pl
 
 For telemetry that is acceptable. For **enforcement** it is not: anyone with local write access to
 that file grants themselves `internet_access`. The intercept role must therefore run on a
-**packcert** grant token, re-verifiable offline against the control plane's public key via §3's
-already-working `unpack` + `VerifyChallenge`. This is the single most important technical prerequisite
+grant it can re-verify offline against the control plane's public key: the **host grant** of
+[`WAG_TOKENS.md`](WAG_TOKENS.md) §6.4. This is the single most important technical prerequisite
 of the merge, and it is small — but not optional.
 
 ## 10. The decision pipeline
@@ -745,7 +745,7 @@ new message; the point governs on its own, which arrives via the existing `cert_
 
 | Phase | Scope |
 |---|---|
-| 1a | **Rung 1, tier 1, `explicit` mode only.** Go, in `vaultysclaw-sensor`: CONNECT proxy enforcing `internet_access` + `allowedDomains` from a packcert grant (§9.2); `actor_config`; `proxy_enforce` gating; audit + durable spool; the §3.3 conformance vectors. Control plane: the `proxy` kind, its panel, `failMode`/`stapleTtlSeconds` wired. Everything arriving is agent traffic by construction (§5.2.3), so no detection gate is needed yet. |
+| 1a | **Rung 1, tier 1, `explicit` mode only.** Go, in `vaultysclaw-sensor`: CONNECT proxy enforcing `internet_access` + `allowedDomains` from a signed grant (§9.2); `actor_config`; `proxy_enforce` gating; audit + durable spool; the §3.3 conformance vectors. Control plane: the `proxy` kind, its panel, `failMode`/`stapleTtlSeconds` wired. Everything arriving is agent traffic by construction (§5.2.3), so no detection gate is needed yet. |
 | 1b | **`system` mode + rule subjects.** `subject: any`/`agent`/`workload` with lazy attribution and deny-overrides precedence (§5.2); signed rule sets (§5.2.0); the socket→PID join at request time; the §5.2.2 workload state machine; the §5.2.3 provider-endpoint feedback into the existing detector; `attribution_miss` records, the §5.2.4 unknown-owner outcome, and §5.2.1's coverage metrics; proxy-env installation with §4.1's caveats and §4.2's consent. **1b cannot be skipped to reach `system` mode** — without it, phase 1 in `system` mode governs the whole host. |
 | 2 | **Richer attribution.** §6 evidence surfaced in the sensor's existing visual language; the discovery→certificate loop over `Detected` workloads. `PolicyEnforcer` rate/token gates wired. |
 | 3 | **Tier 2 + the `mcp` adapter.** CA management with §4.2's consent and audit requirements; `tools/list` filtering, per-tool gating, response hooks, streaming/SSE. The phase a customer demos. |

@@ -26,6 +26,7 @@
  * strictest setting into the inherited one.
  */
 import { SettingsDAO, WorkspaceDAO } from "@/db";
+import { sharedCache } from "./shared-cache";
 import {
   DEFAULT_STAPLE_TTL_SECONDS,
   DEFAULT_TRUST_FAIL_MODE,
@@ -74,18 +75,16 @@ export interface TrustPolicyState {
  * whole state (two settings plus every workspace override) is fetched in one go
  * and cached, which makes the hot path cheaper than it was before this feature.
  *
- * The TTL only bounds out-of-band changes: the HTTP and WebSocket servers share
- * one process (`server.ts`), so a Server Action's `invalidateTrustPolicyCache()`
- * reaches the socket side immediately.
+ * The TTL only bounds out-of-band changes: `lib/shared-cache.ts` lets a Server
+ * Action's `invalidateTrustPolicyCache()` reach the socket side immediately.
  */
 const CACHE_TTL_MS = 5_000;
 
-let cache: { state: TrustPolicyState; at: number } | null = null;
-let inFlight: Promise<TrustPolicyState> | null = null;
+const cache = sharedCache("trust-policy", CACHE_TTL_MS, () => loadState());
 
 /** Drop the cached state. Called by every action that writes a trust setting. */
 export function invalidateTrustPolicyCache(): void {
-  cache = null;
+  cache.invalidate();
 }
 
 function parseFailMode(raw: string | null | undefined): TrustFailMode {
@@ -128,22 +127,7 @@ async function loadState(): Promise<TrustPolicyState> {
 }
 
 export async function getTrustPolicyState(): Promise<TrustPolicyState> {
-  const now = Date.now();
-  if (cache && now - cache.at < CACHE_TTL_MS) return cache.state;
-
-  // Collapse concurrent misses into one query, so a fleet reconnecting all at
-  // once doesn't issue one identical pair of queries per Actor.
-  if (!inFlight) {
-    inFlight = loadState()
-      .then((state) => {
-        cache = { state, at: Date.now() };
-        return state;
-      })
-      .finally(() => {
-        inFlight = null;
-      });
-  }
-  return inFlight;
+  return cache.get();
 }
 
 /**

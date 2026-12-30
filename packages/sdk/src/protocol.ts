@@ -179,6 +179,7 @@ export interface CertStatusResponsePayload {
  */
 export interface ActorConfigPayload {
   kindConfig: unknown;
+  /** A host grant (`verifyHostGrant` in `@vaultysclaw/wag`), for kinds that enforce on their own host. */
   grantToken: string | null;
   ruleSetToken: string | null;
   trust: {

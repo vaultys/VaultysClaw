@@ -12,6 +12,7 @@ the clock is a parameter. Import via `@vaultysclaw/wag`. Design:
 | `src/workload.ts` | `verifyWorkloadToken`: the OIDC token of another system, for token exchange |
 | `src/proof.ts` | `signVaultysIdProof`, and `resolveAssurance`: `vouched`, `verified`, or refused |
 | `src/access-token.ts` | `issueAccessToken`, `verifyAccessToken`, `assertVidHolder` |
+| `src/host-grant.ts` | `issueHostGrant`, `verifyHostGrant`: a host's own rights, sealed by the control plane's VaultysID |
 | `src/ledger.ts` | certificates → `authorization_details` → certificates, and the plain OAuth `scope` |
 | `src/dpop.ts` | DPoP proofs for HTTP |
 | `src/vid.ts` | the `cnf.vid` thumbprint |
@@ -25,6 +26,8 @@ the clock is a parameter. Import via `@vaultysclaw/wag`. Design:
   `proof.holder` must come from the exchange you completed, never from the request.
 - **Pass effective certificates to `issueAccessToken`** (`resolveCertStatus`), not raw ledger rows:
   this package knows nothing of kill switches.
+- **Stamp `issueHostGrant`'s `now` before reading the ledger**, or a push that knows less may replace one that
+  knows more. Pass it one certificate, the newest effective one.
 - **Check possession after `verifyAccessToken`**, with `assertVidHolder` or `verifyDpopProof`.
 
 ## Design rules

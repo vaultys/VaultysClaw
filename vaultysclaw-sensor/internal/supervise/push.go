@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/vaultys/VaultysClaw/sdk-go/grant"
+	"github.com/vaultys/VaultysClaw/sdk-go/rules"
 	"github.com/vaultys/VaultysClaw/sdk-go/vconn"
+	"github.com/vaultys/VaultysClaw/sdk-go/wag"
 	"github.com/vmihailenco/msgpack/v5"
 )
 
@@ -236,17 +239,37 @@ func statusAgeStricter(local, pushed int) bool {
 	return rank(pushed) == 1 && pushed < local
 }
 
-// WriteArtefacts persists the signed half of a push so the Store picks it up on
-// its next reload.
+// WriteArtefacts verifies the signed half of a push and persists it, so the Store
+// picks it up on its next reload. Nothing is written unless all of it verifies:
+// a bad file left on disk would stop the next launch.
 //
 // Written to the same paths a hand-provisioned deployment uses, deliberately:
 // one verification path serves both, and there is no "pushed" state that behaves
 // differently from a file someone placed there. A nil token clears nothing — the
-// control plane sends null when it has nothing to give (no active certificate,
-// no rules), and erasing a working local artefact because an unauthenticated
+// control plane sends null when it has nothing to give (no rules), and erasing a working local artefact because an unauthenticated
 // message said nothing would be a denial of service anyone on the socket could
 // perform.
-func WriteArtefacts(payload vconn.ActorConfigPayload, grantPath, ruleSetPath string) error {
+// It returns wag.ErrOlderGrant when a newer push arrived first. The caller then
+// ignores the whole push.
+func WriteArtefacts(anchor *grant.Anchor, hostDID string, payload vconn.ActorConfigPayload, grantPath, ruleSetPath string) error {
+	if payload.GrantToken != nil {
+		held, err := os.ReadFile(grantPath)
+		if err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("supervise: reading the grant held: %w", err)
+		}
+		if _, err := wag.AcceptHostGrant(*payload.GrantToken, string(held), anchor.VaultysID(), hostDID, time.Now()); err != nil {
+			return fmt.Errorf("supervise: pushed grant not accepted (control plane %s): %w", anchor.DID(), err)
+		}
+	}
+	if payload.RuleSetToken != nil {
+		set, err := rules.VerifySet(anchor.VaultysID(), *payload.RuleSetToken)
+		if err == nil {
+			err = set.Validate(false)
+		}
+		if err != nil {
+			return fmt.Errorf("supervise: pushed rule set not accepted (control plane %s): %w", anchor.DID(), err)
+		}
+	}
 	if payload.GrantToken != nil {
 		if err := writeToken(grantPath, *payload.GrantToken); err != nil {
 			return err

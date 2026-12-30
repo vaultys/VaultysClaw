@@ -72,6 +72,8 @@ func TestClient_Tokens(t *testing.T) {
 			case env.Type == MsgWAGRequest:
 				send(MsgWAGIssued, map[string]any{"inReplyTo": "someone-else", "assertion": "wrong"})
 				send(MsgWAGIssued, map[string]any{"inReplyTo": env.MessageID, "assertion": assertion, "expiresIn": 45})
+			case env.Type == MsgActorConfigRequest:
+				send(MsgActorConfig, map[string]any{"grantToken": "fresh"})
 			case env.Type == MsgAccessTokenRequest:
 				if _, err := grant.Open(agentID.VaultysID(), p.Proof); err != nil {
 					t.Errorf("proof: %v", err)
@@ -82,7 +84,16 @@ func TestClient_Tokens(t *testing.T) {
 	}))
 	defer httpSrv.Close()
 
+	renewed := make(chan string, 100)
 	client := NewClientConn(ClientConfig{
+		BatchInterval: 10 * time.Millisecond,
+		ConfigRefresh: func() time.Duration { return 0 },
+		OnActorConfig: func(p ActorConfigPayload) {
+			select {
+			case renewed <- *p.GrantToken:
+			default:
+			}
+		},
 		CollectorURL: httpSrv.URL, Identity: agentID, Name: "a", Kind: "openclaw",
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
@@ -110,11 +121,67 @@ func TestClient_Tokens(t *testing.T) {
 	if err != nil || token.Value != "at:https://api.example" || token.Type != "VaultysID" {
 		t.Fatalf("token: %+v, %v", token, err)
 	}
+	select {
+	case got := <-renewed:
+		if got != "fresh" {
+			t.Fatalf("renewed grant: %q", got)
+		}
+	case <-ctx.Done():
+		t.Fatal("the configuration was never renewed")
+	}
 	var refused *tokens.RequestError
 	if _, err := client.RequestGrant(ctx, "https://unknown.example", ""); !errors.As(err, &refused) || refused.Code != "invalid_target" {
 		t.Fatalf("refusal: %v", err)
 	}
 	if _, err := client.RequestGrant(ctx, "https://hang.example", ""); !errors.Is(err, ErrNotConnected) {
 		t.Fatalf("lost connection: %v", err)
+	}
+}
+
+// A server that never answers, as while an admin has yet to approve.
+func TestClient_StopsWhileWaiting(t *testing.T) {
+	accepted := make(chan struct{})
+	upgrader := websocket.Upgrader{}
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		close(accepted)
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer httpSrv.Close()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		NewClientConn(ClientConfig{
+			CollectorURL: httpSrv.URL, Identity: newTestIdentity(t), Name: "a", Kind: "harness",
+			Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		}).Run(ctx)
+	}()
+	<-accepted
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return once cancelled")
+	}
+}
+
+func TestConfigRefreshInterval(t *testing.T) {
+	for age, want := range map[int]time.Duration{
+		-1: 5 * time.Minute, 0: 15 * time.Second, 30: 15 * time.Second, 300: 100 * time.Second, 86400: 5 * time.Minute,
+	} {
+		if got := ConfigRefreshInterval(age); got != want {
+			t.Errorf("%d: got %s, want %s", age, got, want)
+		}
 	}
 }

@@ -15,6 +15,7 @@ import {
 } from "@vaultysclaw/wag";
 import { SigningKeyDAO } from "@/db";
 import { decryptSecret, encryptSecret } from "@/lib/vault";
+import { sharedCache } from "@/lib/shared-cache";
 import { OAuthError } from "./errors";
 
 /** How long a verifier may cache our key set. */
@@ -45,18 +46,15 @@ export function keyRoles<T extends KeyTimes>(rows: readonly T[], now: number) {
 }
 
 const CACHE_TTL_MS = 5_000;
-let cache: { rows: SigningKeyRow[]; at: number } | null = null;
+const cache = sharedCache("signing-keys", CACHE_TTL_MS, (): Promise<SigningKeyRow[]> => SigningKeyDAO.list());
 let imported: { kid: string; key: Promise<SigningKey> } | null = null;
 
 async function rows(): Promise<SigningKeyRow[]> {
-  if (cache && Date.now() - cache.at < CACHE_TTL_MS) return cache.rows;
-  const loaded = await SigningKeyDAO.list();
-  cache = { rows: loaded, at: Date.now() };
-  return loaded;
+  return cache.get();
 }
 
 function changed(): void {
-  cache = null;
+  cache.invalidate();
   imported = null;
 }
 

@@ -43,6 +43,8 @@ export type ProtocolMessageType =
   // have been a kind-specific exception in a file whose stated rule is that
   // none belong here.
   | "actor_config"
+  // An enforcing Actor renewing its grant. No payload; answered with an actor_config.
+  | "actor_config_request"
   // A kind:"harness" Actor's tool-call decisions, recorded by vaultysclaw-hooks
   // (docs/HARNESS_HOOKS.md) and shipped by its agent. The second kind-specific
   // message, for the same reason as sensor_telemetry: an audit trail of what an
@@ -160,11 +162,9 @@ export interface ActorConfigPayload {
    */
   kindConfigToken: string | null;
   /**
-   * The recipient's own capability grant, in packcert form
-   * (`packages/policy`'s `signCapabilityGrantCert`). Null when the Actor holds
-   * no packcert-format certificate — note that a challenger-format one does not
-   * substitute, since it carries no signed metadata and so cannot prove *what*
-   * was granted (§8.1).
+   * What an enforcing Actor (`proxy`, `harness`) may do: a host grant, `<access token>~<seal>`
+   * (`packages/wag`'s `issueHostGrant`, docs/WAG_TOKENS.md §6.4). One without any right is how a
+   * revocation arrives. Null for every other kind.
    */
   grantToken: string | null;
   /** A signed rule set (`lib/proxy-rules.ts`), or null when none is configured. */

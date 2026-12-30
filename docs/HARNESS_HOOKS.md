@@ -2,7 +2,7 @@
 
 **Status:** phases 0 and 1 built (§9) — `sdk-go/toolgate`, `vaultysclaw-hooks/` with Claude Code in
 observe and enforce modes, `install` / `uninstall` / `doctor`, `enroll` / `agent`, and the audit
-trail reaching the control plane, and signed status refresh (`cert_status_request` from Go). Phase
+trail reaching the control plane, and the renewed host grant. Phase
 2 built: Codex and Cursor adapters, the per-harness coverage indicator, and the
 `harness.tool_denied` / `harness.coverage_degraded` webhook events. Wave 3 built: Gemini CLI,
 Copilot CLI, Cline. Not yet: OpenCode (wave 4), a live run against each vendor, the decision on
@@ -65,11 +65,11 @@ stop a determined adversary who already has code execution.
 harness ──hook──▶ vaultysclaw-hooks hook --vendor=X --event=Y      (hot path, target < 50 ms)
                      │ read stdin → vendor adapter → normalised Request
                      │ → tool mapping → (capability, resource)
-                     │ → local offline decision (grant + rules + signed status, from cache)
+                     │ → local offline decision (grant + rules, from cache)
                      └─▶ vendor-format allow/deny on stdout + audit line to a local spool
 
 vaultysclaw-hooks agent                                             (background, not on the decision path)
-    WebSocket to the control plane: handshake, cert_status_request, actor_config
+    WebSocket to the control plane: handshake, actor_config, actor_config_request
     → writes signed artefacts to the cache, drains the audit spool upstream
 ```
 
@@ -189,7 +189,7 @@ against the vendor's current release when it is built.
   - treats a null token as "nothing to give", never as "erase";
   - applies a signed kindConfig in both directions (`explicit` → `enforce`), and an unsigned one
     only where it tightens;
-  - **ignores the unsigned trust block** (see "Status refresh" below).
+  - **ignores the unsigned trust block** (see "Freshness" below).
 - **Audit shipping.** vconn gained a generic `Outbox`, so a role can send its own message types,
   and a `hook_audit` message. The agent claims each spool by renaming it, reads it once a 2 s grace
   period has passed, and deletes it only after every batch was written to the socket. Delivery is
@@ -204,28 +204,16 @@ against the vendor's current release when it is built.
   in `HookAuditEvent`, and the Actor page shows the last decisions with "would refuse" kept apart
   from "blocked". This is display-only data: the host's own account of itself.
 
-**Status refresh.** A signed grant proves what was granted, never that it still is: revocation
-reaches a host as a push with *no* grant, and a null token rightly erases nothing. So the agent
-checks the status itself:
+**Freshness.** The grant is a host grant ([`WAG_TOKENS.md`](WAG_TOKENS.md) §6.4): the control plane's signed
+answer to "what may this host do now", with the time it was given.
 
-- `sdk-go/grant` signs a `cert_status_request` with the host's identity (`SignStatusRequest`) and
-  verifies the control plane's signed `cert_status_response` (`VerifyStatusResponse`). Both
-  directions are pinned by conformance fixtures: `status-fixture.json` (TypeScript-signed, checked
-  by Go) and `status-request-fixture.json` (Go-signed, checked by `packages/policy`).
-- The agent's `StatusRefresher` sends a request on the outbox tick whenever the held grant has no
-  status, a status for another certificate, or one older than a third of `maxStatusAgeSeconds`
-  (clamped to 15 s – 5 min). One request is in flight at a time; an unanswered one is re-sent after
-  30 s. A response is persisted to `status.token` only if it verifies against the anchor and is
-  about this host and its current grant, and never over a newer one.
-- Each hook invocation re-verifies `status.token` (`state.LoadPolicy`). For the current grant, the
-  response's status is enforced, its capability list **replaces** the grant's (intersection only, so
-  a check can narrow but never widen), and its signed `checkedAt` is the freshness. A non-active
-  status is final: a later push carries no status and cannot overrule it. Until the first check,
-  or after a re-issue, the grant's write time is the freshness, as before. A status file that does
-  not verify is an error, not "no status", because ignoring it would drop a revocation.
-- This is how a revocation, a kill switch (signed as `revoked`), or a custom capability deleted from
-  the registry reaches a host within one refresh interval. `doctor` shows which source the current
-  status rests on.
+- The agent asks for a new one (`actor_config_request`) every third of `maxStatusAgeSeconds`, clamped to
+  15 s – 5 min.
+- A revocation, a kill switch or a capability deleted from the registry arrives as a grant with fewer rights,
+  or none, pushed at once. The renewal catches a push the host missed.
+- The time in the grant is the freshness, not the file's. An older grant never replaces a newer one, so a
+  delayed push cannot undo a revocation.
+- `doctor` shows how many capabilities the host holds, and as of when.
 
 The org's unsigned trust block is still not adopted. Persisting its TTL tighten-only would be a
 ratchet: an admin who later relaxed the org bound would never see this host follow. The harness

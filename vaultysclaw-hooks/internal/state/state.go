@@ -22,6 +22,7 @@ import (
 	"github.com/vaultys/VaultysClaw/sdk-go/grant"
 	"github.com/vaultys/VaultysClaw/sdk-go/rules"
 	"github.com/vaultys/VaultysClaw/sdk-go/toolgate"
+	"github.com/vaultys/VaultysClaw/sdk-go/wag"
 )
 
 // File names inside a state directory. The token and anchor names match
@@ -31,7 +32,6 @@ const (
 	AnchorFile   = "control-plane-anchor.json"
 	GrantFile    = "grant.token"
 	RulesFile    = "rules.token"
-	StatusFile   = "status.token"
 	SpoolFile    = "audit.jsonl"
 	IdentityFile = "identity.key"
 	AgentFile    = "agent.json"
@@ -91,9 +91,6 @@ type Paths struct {
 	Anchor string
 	Grant  string
 	Rules  string
-	// Status is the control plane's last signed cert_status_response for the
-	// grant, written by the agent's refresher.
-	Status string
 	// Identity is this host's VaultysId secret, and Agent the control-plane
 	// coordinates written by `enroll`. Both are read by the agent only.
 	Identity string
@@ -116,7 +113,6 @@ func PathsFor(scope Scope, dir string) Paths {
 		Anchor:   filepath.Join(dir, AnchorFile),
 		Grant:    filepath.Join(dir, GrantFile),
 		Rules:    filepath.Join(dir, RulesFile),
-		Status:   filepath.Join(dir, StatusFile),
 		Identity: filepath.Join(dir, IdentityFile),
 		Agent:    filepath.Join(dir, AgentFile),
 		Spool:    filepath.Join(spoolDir, spoolName(scope)),
@@ -179,9 +175,9 @@ const (
 // only make things stricter than the signed policy — nothing here can grant.
 type Config struct {
 	Mode Mode `json:"mode"`
-	// MaxStatusAgeSeconds bounds how long the certificate status may back a
+	// MaxStatusAgeSeconds bounds how old the grant may be when it backs a
 	// decision. Same meaning as everywhere else in VaultysClaw: 0 is the
-	// strictest (no cached status is acceptable), negative is unbounded.
+	// strictest (nothing cached is acceptable), negative is unbounded.
 	MaxStatusAgeSeconds int `json:"maxStatusAgeSeconds"`
 	// FailClosed denies governed calls once the status is stale.
 	FailClosed bool `json:"failClosed"`
@@ -191,9 +187,8 @@ type Config struct {
 
 // DefaultConfig is what an absent config file means.
 //
-// Observe mode, and an unbounded status age: until phase 1 there is no agent
-// refreshing the status, and a bound would turn every decision into "stale"
-// noise in the audit trail.
+// Observe mode, and an unbounded age: with no agent running to renew the grant, a
+// bound would turn every decision into "stale" noise in the audit trail.
 func DefaultConfig() Config {
 	return Config{Mode: ModeObserve, MaxStatusAgeSeconds: -1, FailClosed: true}
 }
@@ -226,20 +221,20 @@ func LoadConfig(path string) (Config, error) {
 
 // Policy is the verified signed policy in force.
 type Policy struct {
-	Certs    []authz.Certificate
-	Rules    *rules.Set
+	// Certs is empty both before provisioning and once every right is gone;
+	// SyncedAt tells them apart.
+	Certs []authz.Certificate
+	Rules *rules.Set
+	// SyncedAt is when the control plane last said so, by its own clock. Zero
+	// when this host holds no grant.
 	SyncedAt time.Time
-	// StatusSource says what SyncedAt rests on: StatusFromCheck when a signed
-	// cert_status_response for the current grant is held, StatusFromPush when
-	// only the grant file's write time is. Empty when nothing is provisioned.
-	StatusSource string
 	// AnchorDID is the control plane the artefacts were verified against;
 	// empty when no anchor is pinned yet.
 	AnchorDID string
 }
 
-// Provisioned reports whether any certificate is in force.
-func (p Policy) Provisioned() bool { return len(p.Certs) > 0 }
+// Provisioned reports whether this host holds a grant, even one without rights.
+func (p Policy) Provisioned() bool { return !p.SyncedAt.IsZero() }
 
 // LoadPolicy reads and verifies the anchor, grant and rule set.
 //
@@ -262,17 +257,12 @@ func LoadPolicy(p Paths, now time.Time) (Policy, error) {
 	pol := Policy{AnchorDID: anchor.DID()}
 
 	if token, err := readToken(p.Grant); err == nil {
-		body, verr := grant.Verify(anchor.VaultysID(), token, now)
+		g, verr := wag.VerifyHostGrant(token, anchor.VaultysID(), now)
 		if verr != nil {
 			return Policy{}, fmt.Errorf("state: capability grant %s does not verify against %s: %w", p.Grant, anchor.DID(), verr)
 		}
-		cert, synced, source, serr := grantStatus(p, anchor, body, now)
-		if serr != nil {
-			return Policy{}, serr
-		}
-		pol.Certs = []authz.Certificate{cert}
-		pol.SyncedAt = synced
-		pol.StatusSource = source
+		pol.Certs = g.Certificates
+		pol.SyncedAt = g.SealedAt
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return Policy{}, err
 	}
@@ -292,58 +282,6 @@ func LoadPolicy(p Paths, now time.Time) (Policy, error) {
 		return Policy{}, err
 	}
 	return pol, nil
-}
-
-// What a grant's status rests on (Policy.StatusSource).
-const (
-	StatusFromCheck = "status-check"
-	StatusFromPush  = "push"
-)
-
-// grantStatus decides the status a verified grant is enforced with, and since
-// when that status is known.
-//
-// Two sources, in this order:
-//
-//   - **A signed status response for this exact certificate** (status.token,
-//     written by the agent's refresher). Its status and capability list win —
-//     that is how a revocation, a kill switch (signed as revoked) or a custom
-//     capability deleted from the registry reaches a host. Its CheckedAt is the
-//     freshness, being the control plane's own signed clock.
-//   - **The push.** The control plane only pushes a grant it considers active,
-//     so a grant file is "active as of when it was written". This is the only
-//     source before the first check completes, and after a re-issue until the
-//     new certificate is checked.
-//
-// A response that says anything but active is final regardless of a newer
-// push: the push carries no status, so it cannot overrule one. An active
-// response and a later push agree, and the later of the two is the freshness.
-//
-// A status file that does not verify is an error, like any other present
-// artefact — silently ignoring it would discard a revocation. One for a
-// different certificate (the grant was re-issued since) is simply stale.
-func grantStatus(p Paths, anchor *grant.Anchor, body *grant.Body, now time.Time) (authz.Certificate, time.Time, string, error) {
-	pushed := modTime(p.Grant)
-	token, err := readToken(p.Status)
-	if errors.Is(err, os.ErrNotExist) {
-		return body.ToCertificate(authz.StatusActive), pushed, StatusFromPush, nil
-	}
-	if err != nil {
-		return authz.Certificate{}, time.Time{}, "", err
-	}
-	resp, err := grant.VerifyStatusResponse(anchor.VaultysID(), token, now, 0)
-	if err != nil {
-		return authz.Certificate{}, time.Time{}, "", fmt.Errorf("state: status response %s does not verify against %s: %w", p.Status, anchor.DID(), err)
-	}
-	if resp.CertID != body.CertID || resp.AgentDID != body.AgentDID {
-		return body.ToCertificate(authz.StatusActive), pushed, StatusFromPush, nil
-	}
-	cert := body.ApplyStatus(resp)
-	checked := resp.CheckedAtTime()
-	if cert.Status == authz.StatusActive && pushed.After(checked) {
-		return cert, pushed, StatusFromCheck, nil
-	}
-	return cert, checked, StatusFromCheck, nil
 }
 
 // Floor builds the safety floor: the configured (or default) credential paths,
@@ -397,11 +335,4 @@ func readToken(path string) (string, error) {
 func exists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
-}
-
-func modTime(path string) time.Time {
-	if info, err := os.Stat(path); err == nil {
-		return info.ModTime()
-	}
-	return time.Time{}
 }

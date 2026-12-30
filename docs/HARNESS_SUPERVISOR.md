@@ -28,8 +28,7 @@ Built in `vaultysclaw-sensor/internal/supervise` (phase 0):
 `intercept.Event` gained `Resource` (renamed from `Destination`), `Tool`, `Capability`, `WouldDeny`
 and `Ungoverned` — §4.4's one event shape for both roles.
 
-**Verified against the real binary**, using `conformance/grant-fixture.json`'s genuinely
-policy-signed packcert: the anchor pins, the grant verifies, the generated settings file reaches the
+**Verified against the real binary**, with a grant signed by the control plane: the anchor pins, the grant verifies, the generated settings file reaches the
 harness, and four tool calls round-trip the real socket and land in the spool with distinct reasons
 — an out-of-scope read denied by certificate, a `~/.ssh` read refused by the floor, a `Bash` mapped
 to `exec://git`, and a `WebFetch` recorded as an ungoverned coverage gap. Also verified: the shim
@@ -164,7 +163,7 @@ This is most of the work, and it is done:
 
 | Component | Reused as |
 |---|---|
-| `sdk-go/grant` | packcert verification + the pinned control-plane anchor. Identical. |
+| `sdk-go/wag`, `sdk-go/grant` | host grant verification ([`WAG_TOKENS.md`](WAG_TOKENS.md) §6.4) + the pinned control-plane anchor. Identical. |
 | `sdk-go/authz` | `Resolve` over the held certificates. Identical — including `CertScope.resourcePattern`'s trailing `*`, which already expresses `file:///Users/fx/repo/*`. |
 | `internal/intercept/store.go` | `Store` verifies both artefacts against the anchor and reloads them. Identical. |
 | `internal/intercept/decide.go` | rules-then-certificate, `MaxStatusAge`, `FailClosed`, the `Outcome` shape. Reused **structurally**, see §3. |
@@ -569,7 +568,7 @@ which "wrote whatever arrived on the socket straight into its local database and
 
 | Field | Signed? | Treatment |
 |---|---|---|
-| `grantToken`, `ruleSetToken` | **yes**, verified offline against the pinned anchor | written to the same paths a hand-provisioned host uses; the existing `Store` verifies them identically |
+| `grantToken`, `ruleSetToken` | **yes**, verified offline against the pinned anchor | verified, then written to the same paths a hand-provisioned host uses; an older grant never replaces a newer one |
 | `kindConfig`, `trust` | **no** — whoever reaches the socket chooses the contents | applied as a ratchet: may make this host stricter, never looser |
 
 Without the ratchet, the obvious implementation hands anyone who can reach the socket a switch

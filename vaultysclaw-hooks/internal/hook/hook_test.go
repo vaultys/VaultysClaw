@@ -7,6 +7,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/vaultys/vaultysid/go/pkg/vaultysid"
+
+	"github.com/vaultys/VaultysClaw/sdk-go/grant"
+	"github.com/vaultys/VaultysClaw/sdk-go/wag/wagtest"
 
 	"github.com/vaultys/vaultysclaw-hooks/internal/audit"
 	"github.com/vaultys/vaultysclaw-hooks/internal/state"
@@ -200,34 +206,26 @@ func TestAuditNeverContainsToolInput(t *testing.T) {
 	}
 }
 
-// TestEnforceWithRealSignedGrant runs the whole path — anchor, packcert grant
-// signed by packages/policy, toolgate — on the TS-signed conformance fixture,
-// which grants api_call scoped to mcp://github/*.
-func TestEnforceWithRealSignedGrant(t *testing.T) {
-	var fx struct {
-		ServerIDBase64 string `json:"serverIdBase64"`
-		ServerDID      string `json:"serverDid"`
-		Token          string `json:"token"`
-	}
-	data, err := os.ReadFile("../../../conformance/grant-fixture.json")
+// TestEnforceWithASealedGrant runs the whole path: anchor, host grant, toolgate.
+func TestEnforceWithASealedGrant(t *testing.T) {
+	controlPlane, err := vaultysid.GenerateMachine()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(data, &fx); err != nil {
-		t.Fatal(err)
-	}
-
+	token := wagtest.HostGrant(t, controlPlane, "did:vaultys:host", time.Now(), wagtest.Certificate{
+		"cert_id": "cert-hook", "capabilities": []string{"api_call"},
+		"scope": map[string]string{"resourcePattern": "mcp://github/*"},
+	})
 	e := newEnv(t, state.ModeEnforce)
-	anchor, _ := json.Marshal(map[string]string{"did": fx.ServerDID, "id": fx.ServerIDBase64})
-	if err := os.WriteFile(e.paths.Anchor, anchor, 0o600); err != nil {
+	if _, err := grant.Pin(e.paths.Anchor, controlPlane); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(e.paths.Grant, []byte(fx.Token), 0o600); err != nil {
+	if err := os.WriteFile(e.paths.Grant, []byte(token), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	_, out, rec := e.run(t, "PreToolUse", preTool(t, e.home, "mcp__github__create_issue", nil))
-	if out != "" || rec.Blocked || rec.CertID != "fixture-cert-0001" || rec.Error != "" {
+	if out != "" || rec.Blocked || rec.CertID != "cert-hook" || rec.Error != "" {
 		t.Fatalf("an in-scope MCP call must pass on the certificate; out=%q rec=%+v", out, rec)
 	}
 
@@ -242,7 +240,7 @@ func TestEnforceWithRealSignedGrant(t *testing.T) {
 	}
 
 	// A tampered grant must not verify, and must not degrade to "no policy".
-	if err := os.WriteFile(e.paths.Grant, []byte(fx.Token[:len(fx.Token)-8]+"AAAAAAAA"), 0o600); err != nil {
+	if err := os.WriteFile(e.paths.Grant, []byte(token[:len(token)-8]+"AAAAAAAA"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_, out, rec = e.run(t, "PreToolUse", preTool(t, e.home, "mcp__github__create_issue", nil))

@@ -52,7 +52,7 @@ import {
   harnessToolDeniedPayload,
 } from "./webhook-payloads";
 import { WsSender, type AgentSender } from "./agent-sender";
-import { buildActorConfig } from "./actor-config";
+import { buildActorConfig, type ActorConfigResult } from "./actor-config";
 import {
   getKillSwitchState,
   invalidateKillSwitchCache,
@@ -414,6 +414,7 @@ export class ControlPlaneWSServer {
       this.sendMessage(sender, "auth_complete", { did } satisfies AuthCompletePayload);
       if (capabilities.length === 0) {
         await PendingRegistrationDAO.markDelivered(approved.id);
+        void this.pushActorConfig(did);
       } else {
         this.startCertificateIssuance(sender, approved.id, capabilities);
       }
@@ -499,6 +500,9 @@ export class ControlPlaneWSServer {
         return;
       case "sensor_telemetry":
         void this.handleSensorTelemetry(sender, message.payload as SensorTelemetryPayload);
+        return;
+      case "actor_config_request":
+        void this.handleActorConfigRequest(sender);
         return;
       case "hook_audit":
         void this.handleHookAudit(sender, message.payload as HookAuditPayload);
@@ -1017,12 +1021,9 @@ export class ControlPlaneWSServer {
       } satisfies CertIssuedPayload);
       logger.info({ did: registration.did, certId }, "Capability certificate delivered via live exchange");
 
-      // A `proxy` Actor cannot enforce on what it just received here: a
-      // challenger-format certificate carries no signed capability metadata, so
-      // it proves live presence but not what was granted (§8.1). Follow up with
-      // an actor_config push, which carries the packcert grant it can actually
-      // re-verify offline — otherwise an admin would issue a certificate, see
-      // "delivered", and have a proxy that still refuses everything.
+      // An enforcing Actor cannot use what it just received: this certificate
+      // proves live presence but carries no signed capabilities. The host grant
+      // in actor_config does.
       void this.pushActorConfig(registration.did);
     } catch (err) {
       logger.error({ err }, "Error during certificate issuance exchange");
@@ -1282,34 +1283,57 @@ export class ControlPlaneWSServer {
    * "unenforced".
    */
   async pushActorConfig(did: string): Promise<boolean> {
+    return (await this.sendActorConfig(did, false)) !== null;
+  }
+
+  /**
+   * An enforcing host renewing its grant, every few minutes at most. Recorded like a status check,
+   * which is what it is: the certificate's page shows when its holder last heard from us.
+   */
+  private async handleActorConfigRequest(sender: AgentSender): Promise<void> {
+    const did = this.connectedBySender.get(sender);
+    const kind = did && this.connected.get(did)?.kind;
+    if (!did || (kind !== "harness" && kind !== "proxy")) {
+      this.sendError(sender, "Not an authenticated enforcing Actor");
+      return;
+    }
+    const sent = await this.sendActorConfig(did, true);
+    if (sent?.certId) {
+      this.statusCheckBuffer.push({ certId: sent.certId, requesterDid: did, status: "active", checkedAt: new Date() });
+    }
+  }
+
+  /** `renewal` keeps the routine case out of the log. */
+  private async sendActorConfig(did: string, renewal: boolean): Promise<ActorConfigResult | null> {
     const actor = this.connected.get(did);
-    if (!actor) return false;
+    if (!actor) return null;
 
     try {
       const result = await buildActorConfig(did);
-      if (!result) return false;
-
-      for (const warning of result.warnings) {
-        // Warnings describe a proxy that will enforce less than its admin
-        // expects — the state that looks identical to a working one, so it has
-        // to be loud somewhere even when nobody is looking at the panel.
-        logger.warn({ did, warning }, "Proxy configuration warning");
-      }
+      if (!result) return null;
 
       this.sendMessage(actor.sender, "actor_config", result.payload);
+      if (renewal) return result;
+
+      for (const warning of result.warnings) {
+        // Warnings describe an Actor that does not enforce what its admin
+        // expects, which looks identical to a working one, so it has to be loud
+        // somewhere even when nobody is looking at the panel.
+        logger.warn({ did, warning }, "Actor configuration warning");
+      }
       logger.info(
         {
           did,
-          hasGrant: result.payload.grantToken !== null,
+          certId: result.certId ?? null,
           hasRuleSet: result.payload.ruleSetToken !== null,
           failClosed: result.payload.trust.failClosed,
         },
         "Pushed actor config"
       );
-      return true;
+      return result;
     } catch (err) {
       logger.error({ did, err }, "Failed to build actor config; the agent keeps its last verified config");
-      return false;
+      return null;
     }
   }
 
@@ -1398,10 +1422,13 @@ export class ControlPlaneWSServer {
       )
     );
 
-    for (const actor of targets) {
-      this.sendMessage(actor.sender, "kill_switch", payload);
-      actor.sender.close();
-    }
+    for (const actor of targets) this.sendMessage(actor.sender, "kill_switch", payload);
+    // A host that enforces for itself keeps deciding on its last grant once cut off, so it is first
+    // given one without any right.
+    const enforcing = targets.filter((a) => a.kind === "harness" || a.kind === "proxy");
+    for (const actor of targets) if (!enforcing.includes(actor)) actor.sender.close();
+    await this.pushActorConfigMany(enforcing.map((a) => a.did));
+    for (const actor of enforcing) actor.sender.close();
     logger.warn(
       { scope: payload.scope, workspaceId: row.workspaceId, reason: row.reason, disconnected: targets.length },
       "Kill switch armed — disconnected covered Actors"

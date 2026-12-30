@@ -66,6 +66,12 @@ type ClientConfig struct {
 	// docs/PROXY_ARCHITECTURE.md §9 records in the superseded implementation.
 	OnActorConfig func(ActorConfigPayload)
 
+	// ConfigRefresh, when set, says how often to ask for a fresh actor_config
+	// while connected, on top of the pushes the control plane sends by itself.
+	// Read on every BatchInterval tick, so a changed setting applies at once. See
+	// ConfigRefreshInterval.
+	ConfigRefresh func() time.Duration
+
 	// Outbox, when set, lets a role ship its own message types without this
 	// package knowing them. It is called on every BatchInterval tick, after
 	// queued telemetry, and returns envelopes ready to send plus an ack that is
@@ -83,6 +89,18 @@ type ClientConfig struct {
 	OnCertStatusResponse func(certToken string)
 
 	Logger *slog.Logger
+}
+
+// ConfigRefreshInterval is how often a host that accepts rights up to
+// maxStatusAgeSeconds old should renew them: a third of that, so that two
+// attempts can fail first. Bounded, so that a tiny setting does not hammer the
+// control plane and an unlimited one still notices a missed push within minutes.
+func ConfigRefreshInterval(maxStatusAgeSeconds int) time.Duration {
+	const shortest, longest = 15 * time.Second, 5 * time.Minute
+	if maxStatusAgeSeconds < 0 {
+		return longest
+	}
+	return min(max(time.Duration(maxStatusAgeSeconds)*time.Second/3, shortest), longest)
 }
 
 func (c *ClientConfig) setDefaults() {
@@ -281,6 +299,10 @@ func (c *ClientConn) connectAndServe(ctx context.Context) (everConnected bool, e
 		return false, fmt.Errorf("dial: %w", err)
 	}
 	defer conn.Close()
+	// Reads below block for as long as an admin takes to approve: only closing
+	// the connection lets a cancelled context end them.
+	stopWatching := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stopWatching()
 
 	// Declare ourselves first and wait for the server's reply — this is
 	// packages/controlplane's actual protocol (lib/ws-server.ts's
@@ -413,6 +435,7 @@ handshakeLoop:
 		}
 	}
 
+	stopWatching()
 	defer c.openTokenSession(conn, lastRound)()
 	return true, c.sendLoop(ctx, conn)
 }
@@ -484,6 +507,7 @@ func (c *ClientConn) sendLoop(ctx context.Context, conn *websocket.Conn) error {
 
 	ticker := time.NewTicker(c.cfg.BatchInterval)
 	defer ticker.Stop()
+	configAskedAt := time.Now() // the control plane pushes one on connect
 
 	for {
 		select {
@@ -497,6 +521,16 @@ func (c *ClientConn) sendLoop(ctx context.Context, conn *websocket.Conn) error {
 			}
 			if err := c.flushOutbox(conn); err != nil {
 				return err
+			}
+			if c.cfg.ConfigRefresh != nil && time.Since(configAskedAt) >= c.cfg.ConfigRefresh() {
+				configAskedAt = time.Now()
+				env, err := NewEnvelope(MsgActorConfigRequest, struct{}{})
+				if err != nil {
+					return err
+				}
+				if err := c.writeJSON(conn, env); err != nil {
+					return fmt.Errorf("asking for a fresh configuration: %w", err)
+				}
 			}
 		}
 	}

@@ -163,13 +163,9 @@ terminal** (approval arrives later on the same open socket).
 
 ## Current limitations
 
-- **Revocation is not observed live.** Both SDKs assert their held certificate is
-  active; neither runs `cert_status` checks yet, so a revocation is noticed at
-  reconnect rather than immediately. Anything depending on prompt revocation must
-  check separately.
-- **The Go SDK's outbound queue is typed to sensor telemetry.** Connecting,
-  certification, and permission decisions are fully general; sending an arbitrary
-  kind-specific message is not yet.
+- **The Go SDK does not re-check a certificate's status by itself.** The TypeScript one
+  does. In Go, renew a host grant (`ClientConfig.ConfigRefresh`) or call services with
+  short-lived [tokens](/docs/guides/service-tokens).
 - **Neither SDK is published** to npm or a Go module proxy. Consume them from a
   checkout of this repository.
 

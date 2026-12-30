@@ -11,6 +11,7 @@ import (
 	"github.com/vaultys/VaultysClaw/sdk-go/identity"
 	"github.com/vaultys/VaultysClaw/sdk-go/toolgate"
 	"github.com/vaultys/VaultysClaw/sdk-go/vconn"
+	"github.com/vaultys/VaultysClaw/sdk-go/wag"
 
 	"github.com/vaultys/vaultysclaw-hooks/internal/coverage"
 	"github.com/vaultys/vaultysclaw-hooks/internal/state"
@@ -67,8 +68,8 @@ func Run(ctx context.Context, o Options) error {
 	}
 
 	outbox := &Outbox{Dir: o.Paths.SpoolDir, MaxBatch: 200, Grace: 2 * time.Second, Logger: log}
-	status := &StatusRefresher{Scope: o.Scope, Paths: o.Paths, Anchor: anchor, Identity: id, Logger: log}
 	cov := &CoverageReporter{Compute: o.Coverage}
+	received := "" // the last push logged; only the connection's read goroutine uses it
 	client := vconn.NewClientConn(vconn.ClientConfig{
 		CollectorURL: coords.URL,
 		Identity:     id,
@@ -81,40 +82,50 @@ func Run(ctx context.Context, o Options) error {
 		BatchInterval:         interval,
 		Logger:                log,
 		OnActorConfig: func(payload vconn.ActorConfigPayload) {
-			rep, err := ApplyPush(o.Scope, o.Paths, anchor, payload, time.Now())
+			rep, err := ApplyPush(o.Scope, o.Paths, anchor, id.DID(), payload, time.Now())
+			if errors.Is(err, wag.ErrOlderGrant) {
+				log.Debug("agent: push ignored, a newer one arrived first")
+				return
+			}
 			if err != nil {
 				log.Warn("agent: push refused; the last verified policy stays in force", "err", err)
 				return
 			}
-			log.Info("agent: configuration received",
-				"grant", rep.GrantWritten, "ruleSet", rep.RulesWritten,
-				"signedConfig", rep.SignedConfig, "changed", rep.Changed)
+			// Said once and then only on change: the grant is renewed every few
+			// minutes, mostly to say the same thing.
+			if summary := fmt.Sprint(rep.Rights, rep.RulesWritten, rep.SignedConfig); summary != received || len(rep.Changed) > 0 {
+				received = summary
+				log.Info("agent: configuration received",
+					"rights", rep.Rights, "ruleSet", rep.RulesWritten,
+					"signedConfig", rep.SignedConfig, "changed", rep.Changed)
+				if rep.GrantWritten && len(rep.Rights) == 0 {
+					log.Warn("agent: the control plane grants this host nothing — every governed tool call is refused in enforce mode. " +
+						"Either its certificate was revoked, expired or suspended, or it was approved without any capability.")
+				}
+			}
 			if len(rep.Refused) > 0 {
 				log.Warn("agent: parts of the push were refused", "refused", rep.Refused)
 			}
-			if payload.GrantToken == nil && !fileExists(o.Paths.Grant) {
-				log.Warn("agent: the control plane sent no capability grant — this host authorizes nothing yet. " +
-					"Issue it a packcert certificate (Certificates → Issue); approving the registration alone is not enough.")
-			}
 		},
-		// A status request rides along with each tick's audit batch. It is
-		// not durable and needs no ack: a lost request times out and is re-sent.
+		// Renewing the grant is what keeps it fresh, and catches a push this host
+		// missed.
+		ConfigRefresh: func() time.Duration {
+			cfg, err := state.LoadConfig(o.Paths.Config)
+			if err != nil {
+				cfg = state.DefaultConfig()
+			}
+			return vconn.ConfigRefreshInterval(cfg.MaxStatusAgeSeconds)
+		},
 		Outbox: func() ([]vconn.Envelope, func()) {
 			msgs, ack := outbox.Next()
 			covMsgs, covAck := cov.Next()
-			out := append(append(status.Next(), covMsgs...), msgs...)
-			return out, func() {
+			return append(covMsgs, msgs...), func() {
 				if covAck != nil {
 					covAck()
 				}
 				if ack != nil {
 					ack()
 				}
-			}
-		},
-		OnCertStatusResponse: func(token string) {
-			if err := status.Accept(token); err != nil {
-				log.Warn("agent: status response not applied", "err", err)
 			}
 		},
 	})

@@ -43,6 +43,7 @@ interface ProtocolMessage {
 | `access_token_request` / `access_token_issued` | Actor → CP → Actor | A grant and its proof, exchanged for an access token |
 | `token_failed` | CP → Actor | Why either was refused. Like the answers, it names its request in `inReplyTo` |
 | `actor_config` | CP → Actor | Kind-specific configuration push |
+| `actor_config_request` | Actor → CP | Renew the grant in `actor_config`. No payload (`proxy` and `harness` kinds only) |
 | `kill_switch` | CP → Actor | An emergency [kill switch](/docs/guides/kill-switch) covering this Actor was armed — pushed just before the socket is closed |
 | `sensor_telemetry` | Actor → CP | Sensor workload observations |
 | `hook_audit` | Actor → CP | A vaultysclaw-hooks host's tool-call decisions (`harness` kind only) |
@@ -138,7 +139,7 @@ connected.
 
 ## Status checks
 
-Both messages carry a single signed token — the same packcert envelope as a
+Both messages carry a single signed token — the same signed envelope as a
 grant, `base64(len | msgpack(body) | signature)`:
 
 ```ts
@@ -180,7 +181,7 @@ what its grant listed, so a status check can narrow a grant but never widen it.
 
 Both SDKs speak this exchange: TypeScript (`signCertStatusRequestCert` /
 `verifyCertStatusResponseCert`) and Go (`sdk-go/grant`'s `SignStatusRequest` /
-`VerifyStatusResponse` / `ApplyStatus`), held to each other by conformance
+`VerifyStatusResponse`), held to each other by conformance
 fixtures in both directions.
 
 The requester must be an authenticated Actor — never anonymous. Every request is
@@ -196,13 +197,20 @@ See [Trust verification](/docs/concepts/trust-verification).
 ```ts
 interface ActorConfigPayload {
   kindConfig: unknown;    // kind-specific
-  grantToken: string;     // the Actor's certificate
-  ruleSetToken: string;   // signed rule set, for proxy kinds
+  grantToken: string | null;    // host grant, for enforcing kinds
+  ruleSetToken: string | null;  // signed rule set, for enforcing kinds
   trust: { failClosed: boolean; maxStatusAgeSeconds: number };
 }
 ```
 
-One kind-agnostic message. The signature that makes a rule set enforceable is
+One kind-agnostic message.
+
+`grantToken` tells a host that enforces for itself (`proxy`, `harness`) what it may do now: an access token,
+then `~`, then a seal by the control plane's VaultysID. Verify it offline with Go's `wag.VerifyHostGrant` or
+TypeScript's `verifyHostGrant`. A grant without any right is a real answer: it is how a revocation arrives.
+`null` says nothing, so erase nothing.
+
+The signature that makes a rule set enforceable is
 produced **at push time** — the stored copy is left unsigned on purpose, because a
 stored signature would need regenerating on every edit and a stale one is
 indistinguishable from a tampered one.

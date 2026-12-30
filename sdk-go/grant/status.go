@@ -4,8 +4,7 @@ package grant
 // packages/policy/src/certs/cert-status.ts (docs/CERTIFICATE_WEB_OF_TRUST.md
 // §4.1).
 //
-// A signed grant proves what was granted, never that it is still granted (see
-// the package comment). The status exchange is what closes that gap: the holder
+// A certificate proves what was granted, never that it is still granted. The status exchange is what closes that gap: the holder
 // signs a cert_status_request, the control plane answers with a
 // cert_status_response *signed by its own key*, and the answer — not the socket
 // it arrived on — is what the holder relies on. Because it is signed, the
@@ -32,8 +31,7 @@ const (
 
 var (
 	// ErrStatusTooOld means a status response verified but was signed longer
-	// ago than the caller accepts. Like ErrExpired, an operational condition,
-	// not an attack.
+	// ago than the caller accepts: an operational condition, not an attack.
 	ErrStatusTooOld = errors.New("grant: certificate status response is too old")
 	// ErrUnknownStatus means a verified response carries a status outside the
 	// closed four-value union. Never mapped to anything: an implementation
@@ -163,32 +161,4 @@ func VerifyStatusResponse(serverID *vaultysid.VaultysID, token string, now time.
 		return nil, fmt.Errorf("%w: checked at %s", ErrStatusTooOld, resp.CheckedAtTime().UTC().Format(time.RFC3339))
 	}
 	return &resp, nil
-}
-
-// ApplyStatus returns the certificate a grant amounts to once the control
-// plane's verified status response for it is taken into account: the
-// response's status, and **its capability list in place of the grant's**.
-//
-// Replacing the capabilities is the point, and matches the TypeScript SDK: the
-// control plane filters held custom capabilities against its live registry
-// before signing, so a capability deleted from the registry disappears here
-// even though the grant still lists it. A response can only narrow — a name it
-// carries that the grant never granted is dropped, so a status check can never
-// widen what was signed at issuance.
-//
-// The caller must already have checked resp.CertID == b.CertID.
-func (b *Body) ApplyStatus(resp *StatusResponse) authz.Certificate {
-	cert := b.ToCertificate(resp.CertificateStatus())
-	granted := make(map[string]bool, len(b.GrantedCapabilities))
-	for _, c := range b.GrantedCapabilities {
-		granted[c] = true
-	}
-	caps := make([]authz.Capability, 0, len(resp.Capabilities))
-	for _, c := range resp.Capabilities {
-		if granted[c] {
-			caps = append(caps, authz.Capability(c))
-		}
-	}
-	cert.Capabilities = caps
-	return cert
 }

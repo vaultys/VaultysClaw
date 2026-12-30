@@ -209,10 +209,10 @@ export default async function CertificateDetailPage({
         />
         <div>
           <div className="text-xs text-foreground-500 mb-1">
-            Raw token (wire format — length-prefixed body + signature). This is the exact string an
-            interception point verifies offline: the contents of its <code>grantPath</code> file.
+            Raw certificate (length-prefixed body + signature), for an independent check. A host that
+            enforces it receives a host grant built from it, not this.
           </div>
-          <RawToken token={inspected.grant.raw} filename={`${cert.id}.grant.token`} />
+          <RawToken token={inspected.grant.raw} filename={`${cert.id}.certificate.token`} />
         </div>
       </section>
 

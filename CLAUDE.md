@@ -28,10 +28,10 @@ Outside the pnpm workspace:
 
 | Directory | Description |
 |---|---|
-| `sdk-go/` | Go client SDK — `authz` (a port of `resolvePermission`), `grant` (offline packcert verification), `rules` (signed rule sets), `wag` (offline access-token verification and VaultysID/DPoP proofs), `tokens` (token source and HTTP middleware), `toolgate` (the harness-neutral tool-call decision shared by the sensor's supervisor and `vaultysclaw-hooks`). |
+| `sdk-go/` | Go client SDK — `authz` (a port of `resolvePermission`), `grant` (the control plane's signed envelope, its pinned anchor and certificate statuses), `rules` (signed rule sets), `wag` (offline verification of access tokens and host grants, VaultysID/DPoP proofs), `tokens` (token source and HTTP middleware), `toolgate` (the harness-neutral tool-call decision shared by the sensor's supervisor and `vaultysclaw-hooks`). |
 | `vaultysclaw-sensor/` | Go workload sensor: detects local AI/agent processes and reports classified telemetry to the control plane. Also hosts the tier-1 interception proxy. What it recognises as AI is data, not code: the built-in rules are `internal/config/default-catalog.yaml` (embedded), extended by a hot-reloadable operator catalog. Add a newly-released harness to a catalog file, never to the detector — see `vaultysclaw-sensor/docs/DETECTION_CATALOG.md`. |
 | `vaultysclaw-hooks/` | OS-agnostic tool-call gate: installs a hook into each coding harness's own hook system and allows or blocks every tool call from the distributed certificates. No sandbox, no daemon. Claude Code, Codex, Cursor, Gemini CLI, Copilot CLI and Cline; `install`/`doctor`, plus `enroll`/`agent` for the control-plane connection. See `docs/HARNESS_HOOKS.md` and [its CLAUDE.md](vaultysclaw-hooks/CLAUDE.md). |
-| `conformance/` | The TS↔Go contract. `permission-vectors.json` (37 cases) is run by **both** `packages/trust` and `sdk-go/authz`; `capability-names.json` (31 cases) by **both** `packages/policy` and `sdk-go/capability`; `grant-fixture.json`, `rules-fixture.json`, `kindconfig-fixture.json` and `status-fixture.json` are TypeScript-signed fixtures the Go side verifies; `status-request-fixture.json` is Go-signed and verified by `packages/policy`. `wag-fixture.json` (tokens and DPoP proofs, each with the exact error code expected) is run by **both** `packages/wag` and `sdk-go/wag`; `wag-proof-fixture.json` is the Go-signed proof, regenerated after it. Never change a fixture without re-running both suites. |
+| `conformance/` | The TS↔Go contract. `permission-vectors.json` (37 cases) is run by **both** `packages/trust` and `sdk-go/authz`; `capability-names.json` (31 cases) by **both** `packages/policy` and `sdk-go/capability`; `rules-fixture.json`, `kindconfig-fixture.json` and `status-fixture.json` are TypeScript-signed fixtures the Go side verifies; `status-request-fixture.json` is Go-signed and verified by `packages/policy`. `wag-fixture.json` (tokens, DPoP proofs and host grants, each with the exact error code expected) is run by **both** `packages/wag` and `sdk-go/wag`; `wag-proof-fixture.json` is the Go-signed proof, regenerated after it. Never change a fixture without re-running both suites. |
 | `docs-site/` | Docusaurus documentation site. |
 
 ## Commands
@@ -101,7 +101,9 @@ certificate/status protocol, `actor_config`, `sensor_telemetry`, tokens (`wag_re
    `service: "certificate"` Challenger exchange (`cert_challenge`) → `cert_issued`
 4. A client re-checks its grant with `cert_status_request` → a control-plane-signed
    `cert_status_response` it can verify, cache, or staple
-5. Kind-specific config (and signed policy artefacts) arrive as `actor_config`
+5. Kind-specific config (and signed policy artefacts) arrive as `actor_config`. For a kind that enforces on its
+   own host (`proxy`, `harness`) it carries a **host grant**, renewed with `actor_config_request`
+   (`docs/WAG_TOKENS.md` §6.4)
 
 Certificates are signed artefacts, not session state: `packages/policy` verifies them with no
 network and no database. See `docs/CERTIFICATE_WEB_OF_TRUST.md`.

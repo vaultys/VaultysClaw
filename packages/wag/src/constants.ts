@@ -34,6 +34,13 @@ export const MAX_ACCEPTED_WAG_LIFETIME = 600;
 export const MAX_WORKLOAD_TOKEN_LIFETIME = 24 * 60 * 60;
 /** Longest life of an access token, in seconds. */
 export const MAX_ACCESS_TOKEN_LIFETIME = 300;
+/**
+ * Life of a host's grant, in seconds. Not what bounds a revoked host: its own staleness setting does.
+ * This only ends a grant nobody has renewed for a year.
+ */
+export const HOST_GRANT_LIFETIME = 365 * 24 * 60 * 60;
+/** How far behind a host's clock may be when it receives its grant, in seconds. */
+export const HOST_CLOCK_TOLERANCE = 5 * 60;
 /** Tolerated clock difference with another party, in seconds. */
 export const CLOCK_SKEW = 5;
 /** How long a proof statement is usable, in seconds. */

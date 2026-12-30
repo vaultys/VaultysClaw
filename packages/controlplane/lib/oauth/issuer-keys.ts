@@ -70,7 +70,9 @@ interface Entry {
   triedAt: number;
   inFlight: Promise<void> | null;
 }
-const cache = new Map<string, Entry>();
+/** On `globalThis` for the reason given in `lib/shared-cache.ts`. */
+const store = globalThis as unknown as { __issuerKeys?: Map<string, Entry> };
+const cache = (store.__issuerKeys ??= new Map<string, Entry>());
 
 /**
  * @param unknownKey the cached set lacks the key a token names, so look again early

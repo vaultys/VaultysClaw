@@ -336,18 +336,14 @@ semantics, which is what `policy` owns. `sdk-go/capability` now carries the Go c
 **`actor_config` had to become kind-agnostic.** Phase 3b assumed the SDK could read
 `trust.maxStatusAgeSeconds` from its config, but `buildActorConfig` returned `null` for every kind
 except `proxy` — so an ordinary Actor received no trust block at all, and the scheduler had nothing
-to schedule from. Every kind now gets a payload carrying `trust`; only `proxy` gets
+to schedule from. Every kind now gets a payload carrying `trust`; only the enforcing kinds get
 `kindConfig`/`ruleSetToken`/`grantToken`. This also resolved Phase 3c: the org-wide
 `trust.stapleTtlSeconds` an admin edits under Settings previously reached *nothing*, and now reaches
 every non-proxy kind with its strict `0` semantics intact.
 
-**A packcert `grantToken` cannot be filtered, so it is withheld instead.** Phase 3a said to filter
-custom capabilities everywhere a grant is minted or pushed. That works for the status response,
-which the control plane signs fresh each time — but a packcert's capabilities are inside its
-signature, so removing a stale name would mean re-minting the certificate under a new id and
-silently changing what the holder can prove. `resolveGrantToken` withholds the grant and warns
-instead, matching the existing challenger-format refusal. This is the one path where "filter it out"
-was not available, and the plan had not noticed the difference.
+**`grantToken` is filtered like a status response.** It is made anew at each push from the effective
+certificate ([`WAG_TOKENS.md`](WAG_TOKENS.md) §6.4), so a deleted name is simply absent. If nothing else is
+left the grant is empty, and the Actor's page says why.
 
 **`resolvePermission` stayed synchronous; `checkPermission` was added.** The plan's
 `maxStatusAgeSeconds: 0` behaviour ("refresh before answering") would have made the SDK's existing

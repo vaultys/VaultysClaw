@@ -135,7 +135,7 @@ export class ActorDAO {
    *
    * **Revoke its certificates before calling this.** The `CapabilityCertificate`
    * relation cascades, so this deletes them — and a deleted certificate is not a
-   * revoked one. A packcert verifies offline against the pinned anchor with no
+   * revoked one. A host grant verifies offline against the pinned anchor with no
    * reference to any row, and `handleCertStatusRequest` answers a status query
    * for a certificate it cannot find with an *error* rather than a signed
    * "revoked", so a holder learns nothing and keeps running on its last cached

@@ -81,15 +81,14 @@ default). The public key is under **Settings → Server identity → Public key
 is verified against it, offline. Re-enrolling against a different control plane
 fails rather than silently re-pointing the host.
 
-`agent` connects as a `harness` Actor. Approve its registration, then
-**issue it a capability certificate** — approval alone grants nothing. From then
-on the agent:
+`agent` connects as a `harness` Actor. Approve its registration
+with the capabilities it needs. From then on the agent:
 
 - **applies configuration pushes**, verifying every signed artefact before
   writing any of it — one bad token and nothing is applied;
-- **refreshes its certificate's status**, with a signed request answered by a
-  signed response, so a revocation or a [kill switch](/docs/guides/kill-switch)
-  reaches the host within minutes rather than at the certificate's expiry;
+- **receives its rights as a signed grant**, renewed every few minutes, so a
+  revocation or a [kill switch](/docs/guides/kill-switch) reaches a connected
+  host at once;
 - **ships the decision trail** and the host's coverage report to the console.
 
 The agent is never on the decision path. If it stops, hooks keep deciding from

@@ -254,7 +254,7 @@ func runEnroll(args []string) int {
 	}
 	fmt.Printf("enrolled\n  this host:     %s\n  control plane: %s\n\n", res.DID, res.AnchorDID)
 	fmt.Println("next: start `vaultysclaw-hooks agent`, approve this registration in the console,")
-	fmt.Println("      then issue it a packcert certificate (Certificates → Issue).")
+	fmt.Println("      with the capabilities it needs. They reach this host within seconds.")
 	return 0
 }
 

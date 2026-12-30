@@ -2,12 +2,20 @@ package supervise
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/vaultys/vaultysid/go/pkg/vaultysid"
+
+	"github.com/vaultys/VaultysClaw/sdk-go/grant"
+	"github.com/vaultys/VaultysClaw/sdk-go/rules"
 	"github.com/vaultys/VaultysClaw/sdk-go/vconn"
+	"github.com/vaultys/VaultysClaw/sdk-go/wag"
+	"github.com/vaultys/VaultysClaw/sdk-go/wag/wagtest"
 )
 
 func local() Local {
@@ -135,16 +143,57 @@ func TestAMalformedPushAppliesNothing(t *testing.T) {
 	}
 }
 
-func TestWriteArtefactsPersistsOnlyTheSignedHalf(t *testing.T) {
-	dir := t.TempDir()
-	grant := filepath.Join(dir, "grant.token")
-	rules := filepath.Join(dir, "rules.token")
+type artefacts struct {
+	server      *vaultysid.VaultysID
+	anchor      *grant.Anchor
+	grant, rule string
+}
 
-	g, r := "GRANT-TOKEN", "RULES-TOKEN"
-	if err := WriteArtefacts(vconn.ActorConfigPayload{GrantToken: &g, RuleSetToken: &r}, grant, rules); err != nil {
+const host = "did:vaultys:host"
+
+func newArtefacts(t *testing.T) artefacts {
+	t.Helper()
+	dir := t.TempDir()
+	server, err := vaultysid.GenerateMachine()
+	if err != nil {
 		t.Fatal(err)
 	}
-	for path, want := range map[string]string{grant: g, rules: r} {
+	anchor, err := grant.Pin(filepath.Join(dir, "anchor.json"), server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return artefacts{server, anchor, filepath.Join(dir, "grant.token"), filepath.Join(dir, "rules.token")}
+}
+
+func (a artefacts) push(g, r string) error {
+	var payload vconn.ActorConfigPayload
+	if g != "" {
+		payload.GrantToken = &g
+	}
+	if r != "" {
+		payload.RuleSetToken = &r
+	}
+	return WriteArtefacts(a.anchor, host, payload, a.grant, a.rule)
+}
+
+func (a artefacts) rules(t *testing.T) string {
+	t.Helper()
+	token, err := grant.Sign(a.server, rules.Set{Version: 1, Rules: []rules.Rule{
+		{ID: "r", Subject: rules.SubjectAny, Hosts: []string{".example.com"}, Effect: rules.EffectDeny},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+func TestWriteArtefactsPersistsOnlyTheSignedHalf(t *testing.T) {
+	a := newArtefacts(t)
+	g, r := wagtest.HostGrant(t, a.server, host, time.Now()), a.rules(t)
+	if err := a.push(g, r); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{a.grant: g, a.rule: r} {
 		body, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
@@ -159,21 +208,49 @@ func TestWriteArtefactsPersistsOnlyTheSignedHalf(t *testing.T) {
 	}
 }
 
-func TestANullTokenDoesNotEraseAWorkingArtefact(t *testing.T) {
-	// The control plane sends null when it has nothing to give — no active
-	// certificate, no rules. Erasing a working local artefact because an
-	// unauthenticated message said nothing is a denial of service anyone on the
-	// socket could perform.
-	dir := t.TempDir()
-	grant := filepath.Join(dir, "grant.token")
-	if err := os.WriteFile(grant, []byte("EXISTING"), 0o600); err != nil {
-		t.Fatal(err)
+// A bad file on disk would stop the next launch, so nothing reaches it.
+func TestWriteArtefactsWritesNothingItCannotVerify(t *testing.T) {
+	a := newArtefacts(t)
+	other := newArtefacts(t)
+	now := time.Now()
+	good := wagtest.HostGrant(t, a.server, host, now)
+	for name, p := range map[string][2]string{
+		"another control plane": {wagtest.HostGrant(t, other.server, host, now), ""},
+		"another host":          {wagtest.HostGrant(t, a.server, "did:vaultys:other", now), ""},
+		"bad rule set":          {good, "garbage"},
+		"another's rule set":    {good, other.rules(t)},
+	} {
+		if err := a.push(p[0], p[1]); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+		if _, err := os.Stat(a.grant); !os.IsNotExist(err) {
+			t.Fatalf("%s: something was written", name)
+		}
 	}
 
-	if err := WriteArtefacts(vconn.ActorConfigPayload{}, grant, filepath.Join(dir, "rules.token")); err != nil {
+	if err := a.push(good, ""); err != nil {
 		t.Fatal(err)
 	}
-	body, _ := os.ReadFile(grant)
+	older := wagtest.HostGrant(t, a.server, host, now.Add(-time.Second))
+	if err := a.push(older, a.rules(t)); !errors.Is(err, wag.ErrOlderGrant) {
+		t.Errorf("older push: %v", err)
+	}
+	if _, err := os.Stat(a.rule); !os.IsNotExist(err) {
+		t.Error("the rules of an older push were written")
+	}
+}
+
+func TestANullTokenDoesNotEraseAWorkingArtefact(t *testing.T) {
+	// An unauthenticated message that says nothing must not be able to disarm a
+	// host: rights are withdrawn by a sealed grant, never by an absence.
+	a := newArtefacts(t)
+	if err := os.WriteFile(a.grant, []byte("EXISTING"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.push("", ""); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := os.ReadFile(a.grant)
 	if string(body) != "EXISTING" {
 		t.Errorf("grant = %q, want the existing artefact untouched", body)
 	}

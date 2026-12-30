@@ -17,6 +17,7 @@ import {
   signWag,
   TOKEN_EXCHANGE_GRANT_TYPE,
   verifyAccessToken,
+  verifyHostGrant,
   verifyWag,
   vidThumbprint,
   type SigningKey,
@@ -1184,10 +1185,11 @@ describe.skipIf(!url)("tokens, with a database", async () => {
 
   describe("over the WebSocket", () => {
     let http: Server;
+    let ws: InstanceType<typeof ControlPlaneWSServer>;
     const sockets: WebSocket[] = [];
     beforeAll(async () => {
       http = createServer();
-      new ControlPlaneWSServer(new WebSocketServer({ server: http }));
+      ws = new ControlPlaneWSServer(new WebSocketServer({ server: http }));
       await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
     });
     afterAll(() => {
@@ -1288,6 +1290,107 @@ describe.skipIf(!url)("tokens, with a database", async () => {
       expect(
         (await ca.next("access_token_issued", "token_failed")).payload.error
       ).toBe("invalid_grant");
+    });
+
+    describe("a host that enforces for itself", () => {
+      const host = (capabilities?: string[], extra: Json = {}) =>
+        agent(capabilities, { kind: "harness", ...extra });
+      type Client = Awaited<ReturnType<typeof connect>>;
+      const pushed = async (c: Client) => {
+        const { grantToken } = (await c.next("actor_config")).payload;
+        return verifyHostGrant(grantToken, { controlPlane: server });
+      };
+
+      it("receives its newest certificate, whatever its format, and renews on demand", async () => {
+        const a = await host(["file_read"]);
+        // What an approval leaves in the ledger.
+        await prisma.capabilityCertificate.update({
+          where: { id: a.cert.id },
+          data: { certFormat: "challenger", requestCertificate: null },
+        });
+        const c = await connect(a.vid, "harness");
+        const first = await pushed(c);
+        expect(first.subject).toBe(a.did);
+        expect(first.confirmation?.vid).toBe(vidThumbprint(a.vid));
+        expect(first.certificates.map((x) => [x.id, x.capabilities])).toEqual([
+          [a.cert.id, ["file_read"]],
+        ]);
+
+        const newer = await issueAdminGrant({
+          agentDid: a.did,
+          capabilities: ["code_execution"] as never,
+          resourceLimits: { allowedDomains: ["api.example.com"] },
+          expiresAt: null,
+          issuedBy: "test",
+        });
+        c.send("actor_config_request", {});
+        const renewed = await pushed(c);
+        expect(renewed.sealedAt).toBeGreaterThan(first.sealedAt);
+        expect(renewed.certificates).toHaveLength(1);
+        expect(renewed.certificates[0]).toMatchObject({
+          id: newer.id,
+          resourceLimits: { allowedDomains: ["api.example.com"] },
+        });
+      });
+
+      it("is told at once that it has no right left", async () => {
+        const a = await host();
+        const c = await connect(a.vid, "harness");
+        expect((await pushed(c)).certificates).toHaveLength(1);
+        await db.CapabilityCertificateDAO.revoke(a.cert.id, "test", "gone");
+        await ws.pushActorConfig(a.did);
+        expect((await pushed(c)).certificates).toEqual([]);
+      });
+
+      it("does not get an older right back when the newest is emptied", async () => {
+        const a = await host(["file_read"]);
+        await db.CustomCapabilityDAO.create({
+          name: "acme:deploy",
+          label: "Deploy",
+          description: "",
+          createdBy: "test",
+        } as never);
+        await issueAdminGrant({
+          agentDid: a.did,
+          capabilities: ["acme:deploy"] as never,
+          expiresAt: null,
+          issuedBy: "test",
+        });
+        const c = await connect(a.vid, "harness");
+        expect((await pushed(c)).certificates[0].capabilities).toEqual([
+          "acme:deploy",
+        ]);
+        await prisma.customCapability.deleteMany();
+        db.CustomCapabilityDAO.invalidateCache();
+        c.send("actor_config_request", {});
+        expect((await pushed(c)).certificates).toEqual([]);
+      });
+
+      it("loses its rights before a kill switch disconnects it", async () => {
+        const a = await host();
+        const c = await connect(a.vid, "harness");
+        await pushed(c);
+        const row = await prisma.killSwitch.create({
+          data: {
+            id: "global",
+            scopeType: "global",
+            reason: "incident",
+            armedBy: "test",
+          } as never,
+        });
+        invalidateKillSwitchCache();
+        expect(await ws.notifyKillSwitchArmed(row)).toBeGreaterThan(0);
+        await c.next("kill_switch");
+        expect((await pushed(c)).certificates).toEqual([]);
+      });
+
+      it("is the only kind to receive one", async () => {
+        const a = await agent();
+        const c = await connect(a.vid);
+        expect((await c.next("actor_config")).payload.grantToken).toBeNull();
+        c.send("actor_config_request", {});
+        expect((await c.next("actor_config", "error")).type).toBe("error");
+      });
     });
 
     it("answers nothing to an Actor awaiting approval, nor lets one claim to be external", async () => {
